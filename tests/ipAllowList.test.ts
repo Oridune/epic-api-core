@@ -89,5 +89,26 @@ Deno.test({
       .toBe("1.2.3.4");
     expect(ipOf({ "x-forwarded-for": "6.6.6.6, 5.5.5.5" })).toBe("5.5.5.5");
     expect(ipOf({})).toBe("10.0.0.1");
+
+    // A batcher sub-request carries the caller's real IP, never a claimed one.
+    const { subRequestHeaders } = await import("@Controllers/batcher.ts");
+    const Sub = subRequestHeaders(
+      { authorization: "apikey a", "user-agent": "ua" },
+      {
+        Authorization: "apikey b",
+        "CF-Connecting-IP": "6.6.6.6",
+        "X-Forwarded-For": "6.6.6.6",
+      },
+      "1.2.3.4",
+    );
+
+    expect(Sub.get("authorization")).toBe("apikey b");
+    expect(Sub.get("user-agent")).toBe("ua");
+    expect(getClientIp({ request: { ip: "", headers: Sub } })).toBe("1.2.3.4");
+    expect(
+      subRequestHeaders({}, { "cf-connecting-ip": "6.6.6.6" }, "").get(
+        "cf-connecting-ip",
+      ),
+    ).toBeNull();
   },
 });
