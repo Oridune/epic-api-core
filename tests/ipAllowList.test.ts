@@ -56,11 +56,36 @@ Deno.test({
     expect(isIpAllowed(["1.2.3.4"], "::ffff:1.2.3.4")).toBe(true);
     expect(isIpAllowed(["1.2.3.4"], "5.6.7.8")).toBe(false);
     expect(isIpAllowed(["1.2.3.4"], undefined)).toBe(false);
+    expect(isIpAllowed(["2001:db8::1"], "2001:DB8:0:0:0:0:0:1")).toBe(true);
+
+    const { normalizeIp, OauthSecretSchema } = await import(
+      "@Models/oauthSecret.ts"
+    );
+
+    expect(normalizeIp("2001:DB8:0:0:0:0:0:1")).toBe("2001:db8::1");
+    expect(normalizeIp("::ffff:1.2.3.4")).toBe("1.2.3.4");
+    expect(normalizeIp(" 1.2.3.4 ")).toBe("1.2.3.4");
+    for (const Bad of ["1.2.3.0/24", "example.com", "fe80::1%en0", ""]) {
+      expect(normalizeIp(Bad)).toBeUndefined();
+    }
+
+    // What is stored is the normalized form.
+    const Doc = await OauthSecretSchema.validate({
+      createdBy: "64b000000000000000000001",
+      oauthApp: "64b000000000000000000002",
+      name: "key",
+      ipAllowList: ["2001:DB8:0:0:0:0:0:1", "::ffff:1.2.3.4"],
+    });
+    expect(Doc.ipAllowList).toEqual(["2001:db8::1", "1.2.3.4"]);
 
     const ipOf = (headers: Record<string, string>) =>
-      getClientIp({ request: { ip: "10.0.0.1", headers: new Headers(headers) } });
+      getClientIp({
+        request: { ip: "10.0.0.1", headers: new Headers(headers) },
+      });
 
-    expect(ipOf({ "cf-connecting-ip": "1.2.3.4", "x-forwarded-for": "6.6.6.6" }))
+    expect(
+      ipOf({ "cf-connecting-ip": "1.2.3.4", "x-forwarded-for": "6.6.6.6" }),
+    )
       .toBe("1.2.3.4");
     expect(ipOf({ "x-forwarded-for": "6.6.6.6, 5.5.5.5" })).toBe("5.5.5.5");
     expect(ipOf({})).toBe("10.0.0.1");

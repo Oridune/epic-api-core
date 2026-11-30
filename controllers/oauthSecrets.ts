@@ -27,7 +27,7 @@ import OauthController, {
   OauthTokenVerifyOptions,
   TokenSchema,
 } from "@Controllers/oauth.ts";
-import { OauthSecretModel } from "@Models/oauthSecret.ts";
+import { normalizeIp, OauthSecretModel } from "@Models/oauthSecret.ts";
 
 @Controller("/oauth/secrets/", { group: "Oauth", name: "oauthSecrets" })
 export default class OauthSecretsController extends BaseController {
@@ -47,14 +47,16 @@ export default class OauthSecretsController extends BaseController {
   }
 
   /**
-   * Exact match, IPv4-mapped IPv6 (::ffff:1.2.3.4) is compared as IPv4.
-   * ponytail: no CIDR ranges or IPv6 canonicalization, add if customers need them.
+   * Exact match on the normalized address (see normalizeIp).
+   * ponytail: no CIDR ranges, add if customers need them.
    */
   static isIpAllowed(allowList: string[] | undefined, ip?: string) {
     if (!allowList?.length) return true;
     if (!ip) return false;
 
-    return allowList.includes(ip.replace(/^::ffff:(?=\d+\.)/i, ""));
+    const Ip = normalizeIp(ip);
+
+    return !!Ip && allowList.includes(Ip);
   }
 
   static async createSecret(opts: {
