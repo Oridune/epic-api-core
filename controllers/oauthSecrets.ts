@@ -31,22 +31,57 @@ import { OauthSecretModel } from "@Models/oauthSecret.ts";
 
 @Controller("/oauth/secrets/", { group: "Oauth", name: "oauthSecrets" })
 export default class OauthSecretsController extends BaseController {
+  /** `IP_ALLOW_LIST_FROM` is a ms timestamp. Unset keeps the allowlist optional. */
+  static async ipAllowListRequired(now = Date.now()) {
+    const From = await Env.get("IP_ALLOW_LIST_FROM", true);
+
+    if (!From) return false;
+
+    if (!/^\d+$/.test(From)) {
+      throw new Error(
+        `IP_ALLOW_LIST_FROM must be a timestamp in ms, got "${From}"!`,
+      );
+    }
+
+    return now >= Number(From);
+  }
+
+  /**
+   * Exact match, IPv4-mapped IPv6 (::ffff:1.2.3.4) is compared as IPv4.
+   * ponytail: no CIDR ranges or IPv6 canonicalization, add if customers need them.
+   */
+  static isIpAllowed(allowList: string[] | undefined, ip?: string) {
+    if (!allowList?.length) return true;
+    if (!ip) return false;
+
+    return allowList.includes(ip.replace(/^::ffff:(?=\d+\.)/i, ""));
+  }
+
   static async createSecret(opts: {
     userId: ObjectId | string;
     oauthAppId: ObjectId | string;
     name: string;
     scopes?: Record<string, string[]>;
+    ipAllowList?: string[];
     payload?: Record<
       string,
       string | string[] | number | boolean | null | undefined
     >;
     expiresInSeconds?: number;
   }) {
+    if (
+      !opts.ipAllowList?.length &&
+      await OauthSecretsController.ipAllowListRequired()
+    ) {
+      throw e.error("At least one IP address is required in the ipAllowList!");
+    }
+
     const Secret = await OauthSecretModel.create({
       createdBy: new ObjectId(opts.userId),
       oauthApp: new ObjectId(opts.oauthAppId),
       name: opts.name,
       scopes: opts.scopes,
+      ipAllowList: opts.ipAllowList,
       expiresAt: opts.expiresInSeconds
         ? new Date(
           Date.now() + opts.expiresInSeconds * 1000,
@@ -69,6 +104,7 @@ export default class OauthSecretsController extends BaseController {
 
   static async verifySecret(opts: {
     token: string;
+    ip?: string;
     verifyOpts?: OauthTokenVerifyOptions;
   }) {
     const Claims = await OauthController.verifyToken({
@@ -86,6 +122,10 @@ export default class OauthSecretsController extends BaseController {
     if (!Secret) throw new Error(`We didn't found that secret!`);
 
     if (Secret.isBlocked) throw new Error(`Your secret key has been blocked!`);
+
+    if (!OauthSecretsController.isIpAllowed(Secret.ipAllowList, opts.ip)) {
+      throw new Error(`Your IP address is not allowed to use this secret key!`);
+    }
 
     return {
       claims: Claims,
@@ -106,6 +146,7 @@ export default class OauthSecretsController extends BaseController {
         ]),
       ),
       ttl: e.optional(e.number()),
+      ipAllowList: e.optional(e.array(e.string())),
     });
 
     return Versioned.add("1.0.0", {
@@ -129,6 +170,7 @@ export default class OauthSecretsController extends BaseController {
             oauthAppId: ctx.router.state.auth.user.oauthApp,
             userId: Body.userId,
             name: Body.name,
+            ipAllowList: Body.ipAllowList,
             ...(Body.scopes
               ? {
                 scopes: Body.scopes instanceof Array
@@ -155,6 +197,7 @@ export default class OauthSecretsController extends BaseController {
         ]),
       ),
       ttl: e.optional(e.number()),
+      ipAllowList: e.optional(e.array(e.string())),
     });
 
     return Versioned.add("1.0.0", {
@@ -178,6 +221,7 @@ export default class OauthSecretsController extends BaseController {
             oauthAppId: ctx.router.state.auth.user.oauthApp,
             userId: ctx.router.state.auth.userId,
             name: Body.name,
+            ipAllowList: Body.ipAllowList,
             scopes: (Body.scopes instanceof Array || Body.scopes === undefined)
               ? {
                 [ctx.router.state.auth.accountId]: Body.scopes ??

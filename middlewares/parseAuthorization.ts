@@ -4,6 +4,7 @@ import { Env } from "@Core/common/env.ts";
 import { decodeBase64 } from "encoding/base64.ts";
 import OauthController, { OauthTokenType } from "@Controllers/oauth.ts";
 import OauthSecretsController from "@Controllers/oauthSecrets.ts";
+import { getClientIp } from "@Core/middlewares/rateLimiter.ts";
 
 export const CredentialsValidator = () =>
   e.string()
@@ -61,6 +62,7 @@ async (ctx: RouterContext<string>, next: () => Promise<unknown>) => {
         case "apikey":
           ctx.state.sessionInfo = await OauthSecretsController.verifySecret({
             token: Token,
+            ip: getClientIp(ctx),
           }).catch((error: Error) => {
             throw createHttpError(Status.Unauthorized, String(error));
           });

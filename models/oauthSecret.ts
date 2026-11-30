@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import e, { inferInput, inferOutput } from "validator";
 import { InputDocument, Mongo, ObjectId, OutputDocument } from "mongo";
 import { OauthAccessScopesValidator } from "@Models/oauthSession.ts";
@@ -12,6 +13,13 @@ export const OauthSecretSchema = e.object({
   name: e.string().min(2).max(300),
   scopes: e.optional(OauthAccessScopesValidator),
   isBlocked: e.optional(e.boolean({ cast: true })).default(false),
+  ipAllowList: e.optional(
+    e.array(
+      e.string().custom((ctx) => {
+        if (!isIP(ctx.output)) throw `Invalid IP address "${ctx.output}"!`;
+      }),
+    ),
+  ),
 });
 
 export type TOauthSecretInput = InputDocument<
