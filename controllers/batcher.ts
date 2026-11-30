@@ -10,6 +10,7 @@ import {
   Versioned,
 } from "@Core/common/mod.ts";
 import { responseValidator } from "@Core/common/validators.ts";
+import { getClientIp } from "@Core/middlewares/rateLimiter.ts";
 import { type RouterContext } from "oak";
 import e, { inferOutput } from "validator";
 
@@ -24,6 +25,40 @@ const RequestInputSchema = e.object({
 });
 
 export type TRequestInput = inferOutput<typeof RequestInputSchema>;
+
+/**
+ * Headers of a sub-request. It is handled in-process, so it has no connection
+ * of its own: the caller's IP is carried in cf-connecting-ip, and whatever the
+ * caller sent as its own IP is dropped. Otherwise a sub-request could claim any
+ * IP, and an API key with an ip allowlist would be refused (or let through).
+ */
+export const subRequestHeaders = (
+  current: Record<string, string>,
+  extra: Record<string, string> | undefined,
+  clientIp: string,
+) => {
+  const Result = new Headers();
+
+  for (
+    const Key of [
+      "user-agent",
+      "authorization",
+      "x-account-id",
+      "x-api-version",
+    ]
+  ) if (current[Key]) Result.set(Key, current[Key]);
+
+  for (const [Key, Value] of Object.entries(extra ?? {})) {
+    Result.set(Key, Value);
+  }
+
+  Result.delete("x-forwarded-for");
+
+  if (clientIp) Result.set("cf-connecting-ip", clientIp);
+  else Result.delete("cf-connecting-ip");
+
+  return Result;
+};
 
 @Controller("/batcher/", { group: "System", name: "batcher" })
 export default class BatcherController extends BaseController {
@@ -97,22 +132,14 @@ export default class BatcherController extends BaseController {
                       ),
                       {
                         method: RequestPayload.method,
-                        headers: {
-                          ...(CurrentHeaders["user-agent"] &&
-                            { "user-agent": CurrentHeaders["user-agent"] }),
-                          ...(CurrentHeaders.authorization &&
-                            { authorization: CurrentHeaders.authorization }),
-                          ...(CurrentHeaders["x-account-id"] &&
-                            { "x-account-id": CurrentHeaders["x-account-id"] }),
-                          ...(CurrentHeaders["x-api-version"] &&
-                            {
-                              "x-api-version": CurrentHeaders["x-api-version"],
-                            }),
-                          ...RequestPayload.headers,
-                        },
-                        body: (typeof RequestPayload.body === "string"
+                        headers: subRequestHeaders(
+                          CurrentHeaders,
+                          RequestPayload.headers,
+                          getClientIp(ctx.router),
+                        ),
+                        body: typeof RequestPayload.body === "string"
                           ? RequestPayload.body
-                          : JSON.stringify(RequestPayload.body ?? {})),
+                          : JSON.stringify(RequestPayload.body ?? {}),
                       },
                     );
 
