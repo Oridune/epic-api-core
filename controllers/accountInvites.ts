@@ -26,6 +26,7 @@ import { AccountInviteModel } from "@Models/accountInvite.ts";
 import { AccessDaysValidator } from "@Models/collaborator.ts";
 import { UserModel } from "@Models/user.ts";
 import { getNotify } from "@Lib/notifications.ts";
+import { OauthPolicyModel } from "@Models/oauthPolicy.ts";
 
 export const InputAccountInviteSchema = e.object({
   recipient: e.string(),
@@ -68,7 +69,13 @@ export default class AccountInvitesController extends BaseController {
           { name: `${route.scope}.body` },
         );
 
-        if (Body.isCreatedFor && !ctx.router.state.guard.isPermitted("accountInvites", "overrideCreatedFor")) {
+        if (
+          Body.isCreatedFor &&
+          !ctx.router.state.guard.isPermitted(
+            "accountInvites",
+            "overrideCreatedFor",
+          )
+        ) {
           throw Response.statusCode(Status.Forbidden)
             .message("You are not allowed to create accounts for others!")
             .data({ code: "account_creation_forbidden" });
@@ -108,6 +115,18 @@ export default class AccountInvitesController extends BaseController {
           }).project({ _id: 1 });
 
           if (!invitedUser) throw new Error("Recipient not registered!");
+
+          const policy = await OauthPolicyModel.exists({
+            role: {
+              $in: [
+                ctx.router.state.auth.role,
+                ctx.router.state.auth.accountRole,
+              ],
+            },
+            subRoles: Body.role,
+          });
+
+          if (!policy) throw new Error("Invalid sub-role!");
 
           const metadata = {
             sender: [
