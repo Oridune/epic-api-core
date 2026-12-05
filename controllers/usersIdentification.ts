@@ -16,7 +16,7 @@ import e from "validator";
 import { type RouterContext, Status } from "oak";
 import { UserModel, UsernameValidator } from "@Models/user.ts";
 import OauthController from "@Controllers/oauth.ts";
-import { getNotify } from "@Lib/notifications.ts";
+import { sendNotification } from "@Lib/notifications.ts";
 import { I18next } from "@I18n";
 import verifyHuman from "@Middlewares/verifyHuman.ts";
 
@@ -200,27 +200,19 @@ export default class UsersIdentificationController extends BaseController {
     );
 
     if (!Env.is(EnvType.TEST)) {
-      const notify = await getNotify();
       const t = I18next.translator(language);
 
-      await notify.triggers.trigger({
-        body: {
-          recipient: {
-            contacts: [User.phone!],
-          },
-          messages: [{
-            channel: "sms",
-            sms: {
-              body: t(
-                `Please use this code to verify your account {{otp}}`,
-                {
-                  otp: Challenge.otp,
-                },
-              ),
-            },
-          }],
+      // The code is the point of the request: if the SMS cannot be sent, the
+      // request fails.
+      await sendNotification({
+        phones: [User.phone!],
+        sms: {
+          body: t(`Please use this code to verify your account {{otp}}`, {
+            otp: Challenge.otp,
+          }),
         },
-      }).raw;
+        critical: true,
+      });
 
       // await Notify.sendWithNovu({
       //   subscriberId: User._id.toString(),

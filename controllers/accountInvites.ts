@@ -25,7 +25,7 @@ import { ObjectId } from "mongo";
 import { AccountInviteModel } from "@Models/accountInvite.ts";
 import { AccessDaysValidator } from "@Models/collaborator.ts";
 import { UserModel } from "@Models/user.ts";
-import { getNotify } from "@Lib/notifications.ts";
+import { sendNotification } from "@Lib/notifications.ts";
 import { OauthPolicyModel } from "@Models/oauthPolicy.ts";
 
 export const InputAccountInviteSchema = e.object({
@@ -146,32 +146,23 @@ export default class AccountInvitesController extends BaseController {
             }],
           };
 
-          const notify = await getNotify();
-
-          await notify.triggers.trigger({
-            body: {
-              recipient: {
-                sseTarget: {
-                  group: await Env.get("NOTIFY_APP_ID"),
-                  reference: invitedUser._id.toString(),
+          // The invite token reaches the user only through this
+          // notification: if it cannot be sent, the invite is not created.
+          await sendNotification({
+            users: [invitedUser._id],
+            inApp: {
+              title: "You have an invite!",
+              body: ctx.router.t(
+                "You have been invited by {{ sender }} to collaborate on his account with permissions: {{ role }}",
+                {
+                  sender: metadata.sender,
+                  role: metadata.role,
                 },
-              },
-              messages: [{
-                channel: "sse",
-                sse: {
-                  title: "You have an invite!",
-                  body: ctx.router.t(
-                    "You have been invited by {{ sender }} to collaborate on his account with permissions: {{ role }}",
-                    {
-                      sender: metadata.sender,
-                      role: metadata.role,
-                    },
-                  ),
-                  metadata,
-                },
-              }],
+              ),
+              metadata,
             },
-          }).raw;
+            critical: true,
+          });
 
           // await Notify.sendWithNovu({
           //   userFilter: {

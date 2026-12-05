@@ -16,6 +16,8 @@ export const DefaultOauthPolicies = {
     "users.updatePassword",
     "usersIdentification.publicMethods",
     "usersIdentification.request",
+    // Called by Triggers, guarded by TRIGGERS_RECEIVER_SECRET, not a session.
+    "notificationReceivers",
   ],
   unverified: [
     "role:unauthenticated",
@@ -30,6 +32,7 @@ export const DefaultOauthPolicies = {
     "users.updatePhone",
     "users.setFcmToken",
     "users.deleteFcmToken",
+    "notifications.inboxToken",
     "oauth.createPermit",
     "oauthPasskey.challengeRegister",
     "oauthPasskey.register",

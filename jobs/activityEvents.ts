@@ -13,9 +13,54 @@ import { UserModel } from "@Models/user.ts";
 // import { IdentificationMethod } from "@Controllers/usersIdentification.ts";
 import { TTransactionOutput } from "@Models/transaction.ts";
 // import { Store } from "@Core/common/store.ts";
-import { getNotify } from "@Lib/notifications.ts";
+import { sendNotification } from "@Lib/notifications.ts";
 import { I18next } from "@I18n";
 // import { Queue } from "queue";
+
+// Not critical: the transfer is already done, so a failed send is logged by
+// sendNotification and nothing else.
+const notifyWalletTransfer = async (Transaction: TTransactionOutput) => {
+  const metadata = {
+    txnId: Transaction._id.toString(),
+    reference: Transaction.reference,
+    type: Transaction.type,
+    currency: Transaction.currency,
+    amount: Transaction.amount.toString(),
+    fromName: Transaction.fromName,
+    account: Transaction.to.toString(),
+  };
+
+  const User = await UserModel.findOne(Transaction.receiver).project({
+    locale: 1,
+  });
+
+  // Translate for the receiver, not the request's language
+  const t = I18next.translator(User?.locale);
+
+  const payload = {
+    title: t("You received money!"),
+    body: t(
+      `You have received {{amount}} {{currency}} from {{fromName}}.`,
+      metadata,
+    ),
+  };
+
+  await sendNotification({
+    users: [Transaction.receiver],
+    inApp: {
+      ...payload,
+      metadata: {
+        ...metadata,
+        actions: [{
+          type: "redirect",
+          endpoint:
+            `/wallet?type=${Transaction.type}&currency=${Transaction.currency}&search=${Transaction.reference}&source=${Transaction.to}`,
+        }],
+      },
+    },
+    push: { ...payload, metadata },
+  });
+};
 
 export const isUserVerified = async (input: {
   isEmailVerified?: boolean;
@@ -478,87 +523,7 @@ export default () => {
           const Transaction = Body.data?.transaction;
 
           if (Transaction) {
-            const notify = await getNotify();
-
-            const metadata = {
-              txnId: Transaction._id.toString(),
-              reference: Transaction.reference,
-              type: Transaction.type,
-              currency: Transaction.currency,
-              amount: Transaction.amount.toString(),
-              fromName: Transaction.fromName,
-              account: Transaction.to.toString(),
-            };
-
-            const User = await UserModel.findOne(Transaction.receiver).project({
-              fcmDeviceTokens: 1,
-              locale: 1,
-            });
-
-            // Translate for the receiver, not the request's language
-            const t = I18next.translator(User?.locale);
-
-            const payload = {
-              title: t("You received money!"),
-              body: t(
-                `You have received {{amount}} {{currency}} from {{fromName}}.`,
-                metadata,
-              ),
-            };
-
-            const doPush = !!User?.fcmDeviceTokens?.length;
-
-            await notify.triggers.trigger({
-              body: {
-                recipient: {
-                  sseTarget: {
-                    group: await Env.get("NOTIFY_APP_ID"),
-                    reference: Transaction.receiver.toString(),
-                  },
-                  targets: User?.fcmDeviceTokens,
-                },
-                messages: [
-                  {
-                    channel: "sse",
-                    sse: {
-                      ...payload,
-                      metadata: {
-                        ...metadata,
-
-                        actions: [{
-                          type: "redirect",
-                          endpoint:
-                            `/wallet?type=${Transaction.type}&currency=${Transaction.currency}&search=${Transaction.reference}&source=${Transaction.to}`,
-                        }],
-                      },
-                    },
-                  },
-                  ...(doPush
-                    ? [{
-                      channel: "push",
-                      push: {
-                        ...payload,
-                        metadata,
-                      },
-                    }] as const
-                    : []),
-                ],
-              },
-            }).raw;
-
-            // await Notify.sendWithNovu({
-            //   template: `wallet-transfer`,
-            //   subscriberId: Transaction.receiver.toString(),
-            //   payload: {
-            //     txnId: Transaction._id.toString(),
-            //     reference: Transaction.reference,
-            //     type: Transaction.type,
-            //     currency: Transaction.currency,
-            //     amount: Transaction.amount,
-            //     fromName: Transaction.fromName,
-            //     account: Transaction.to.toString(),
-            //   },
-            // });
+            await notifyWalletTransfer(Transaction);
           }
         } catch {
           // Do nothing...
@@ -574,87 +539,7 @@ export default () => {
           const Transaction = event.detail.transaction;
 
           if (Transaction) {
-            const notify = await getNotify();
-
-            const metadata = {
-              txnId: Transaction._id.toString(),
-              reference: Transaction.reference,
-              type: Transaction.type,
-              currency: Transaction.currency,
-              amount: Transaction.amount.toString(),
-              fromName: Transaction.fromName,
-              account: Transaction.to.toString(),
-            };
-
-            const User = await UserModel.findOne(Transaction.receiver).project({
-              fcmDeviceTokens: 1,
-              locale: 1,
-            });
-
-            // Translate for the receiver, not the request's language
-            const t = I18next.translator(User?.locale);
-
-            const payload = {
-              title: t("You received money!"),
-              body: t(
-                `You have received {{amount}} {{currency}} from {{fromName}}.`,
-                metadata,
-              ),
-            };
-
-            const doPush = !!User?.fcmDeviceTokens?.length;
-
-            await notify.triggers.trigger({
-              body: {
-                recipient: {
-                  sseTarget: {
-                    group: await Env.get("NOTIFY_APP_ID"),
-                    reference: Transaction.receiver.toString(),
-                  },
-                  targets: User?.fcmDeviceTokens,
-                },
-                messages: [
-                  {
-                    channel: "sse",
-                    sse: {
-                      ...payload,
-                      metadata: {
-                        ...metadata,
-
-                        actions: [{
-                          type: "redirect",
-                          endpoint:
-                            `/wallet?type=${Transaction.type}&currency=${Transaction.currency}&search=${Transaction.reference}&source=${Transaction.to}`,
-                        }],
-                      },
-                    },
-                  },
-                  ...(doPush
-                    ? [{
-                      channel: "push",
-                      push: {
-                        ...payload,
-                        metadata,
-                      },
-                    }] as const
-                    : []),
-                ],
-              },
-            }).raw;
-
-            // await Notify.sendWithNovu({
-            //   template: `wallet-transfer`,
-            //   subscriberId: Transaction.receiver.toString(),
-            //   payload: {
-            //     txnId: Transaction._id.toString(),
-            //     reference: Transaction.reference,
-            //     type: Transaction.type,
-            //     currency: Transaction.currency,
-            //     amount: Transaction.amount,
-            //     fromName: Transaction.fromName,
-            //     account: Transaction.to.toString(),
-            //   },
-            // });
+            await notifyWalletTransfer(Transaction);
           }
         } catch {
           // Do nothing...

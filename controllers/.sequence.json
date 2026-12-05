@@ -22,7 +22,9 @@
     "requestLogIgnores.ts",
     "oauth2FA.ts",
     "walletAddresses.ts",
-    "walletMonitoring.ts"
+    "walletMonitoring.ts",
+    "notificationReceivers.ts",
+    "notifications.ts"
   ],
   "sequence.development": [],
   "sequence.test": [],
