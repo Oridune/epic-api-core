@@ -37,18 +37,18 @@ export enum IdentificationMethod {
 })
 export default class UsersIdentificationController extends BaseController {
   /** A 6 digit code has 900,000 values. Keep the window short. */
-  static ChallengeExpiryInSeconds = 60 * 10;
+  static ChallengeExpiryInSeconds = parseInt(Env.getSync("IDENTIFICATION_CHALLENGE_EXPIRY_IN_SECONDS")) || 60 * 10;
 
   /** Wrong codes allowed on a single challenge before it is burnt. */
-  static MaxWrongAttempts = 5;
+  static MaxWrongAttempts = parseInt(Env.getSync("IDENTIFICATION_MAX_WRONG_ATTEMPTS")) || 5;
 
   /** Minimum wait between two codes for the same user. */
-  static ResendCooldownInMs = 60 * 1000;
+  static ResendCooldownInMs = parseInt(Env.getSync("IDENTIFICATION_RESEND_COOLDOWN_IN_MS")) || 60 * 1000;
 
   // ponytail: the hourly counter's TTL is refreshed on every send (both store
   // backends do this), so it is a sliding hour rather than a fixed one. That
   // is stricter than the spec, not weaker. Use a fixed window if users complain.
-  static MaxSendsPerHour = 5;
+  static MaxSendsPerHour = parseInt(Env.getSync("IDENTIFICATION_MAX_SENDS_PER_HOUR")) || 5;
 
   /**
    * The server-side half of a challenge. The token alone is a stateless JWT:
