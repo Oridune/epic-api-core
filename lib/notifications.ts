@@ -18,6 +18,8 @@ export type TNotification = {
   /** People who are not users. SMS only. */
   phones?: string[];
   sms?: { body: string };
+  /** To `users`. Triggers only: Notify has no email channel, so there it fails. */
+  email?: { title: string; body: string };
   push?: {
     title?: string;
     body?: string;
@@ -39,6 +41,11 @@ export type TNotification = {
   critical?: boolean;
   timeoutMs?: number;
 };
+
+/** Email goes through Triggers only: Notify has no email channel. */
+export const canSendEmail = async () =>
+  (await Env.get("NOTIFICATIONS_PROVIDER", true))?.trim().toLowerCase() ===
+    "triggers";
 
 export const sendNotification = async (
   notification: TNotification,

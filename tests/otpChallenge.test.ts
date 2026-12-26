@@ -10,6 +10,8 @@ for (
     DISPLAY_NAME: "Test",
     ENCRYPTION_KEY: "test-encryption-key",
     STORE_TYPE: "map",
+    // Email codes need it. Nothing is sent under ENV_TYPE=test.
+    NOTIFICATIONS_PROVIDER: "triggers",
     // A scratch database of its own, this suite drops it.
     DATABASE_CONNECTION_STRING:
       "mongodb://localhost:27017/epic-api-core-otp-test",
@@ -225,6 +227,75 @@ Deno.test({
 
       expect(Refusal?.getStatusCode?.()).toBe(429);
     });
+
+    await t.step(
+      "an email code leaves the SMS code and limits alone",
+      async () => {
+        await UserModel.updateOne(user!._id, { email: "own@x.ly" });
+        await skipCooldown();
+        await Store.del(`otpSends:${RECOVERY}:${user!._id}`);
+
+        const Sms = await request();
+
+        await UsersIdentificationController.request(
+          RECOVERY,
+          IdentificationMethod.EMAIL,
+          { username: Username },
+        );
+        await UsersIdentificationController.verify(
+          Sms.token,
+          Sms.otp,
+          RECOVERY,
+          IdentificationMethod.PHONE,
+        );
+      },
+    );
+
+    await t.step(
+      "an email code verifies only the email it was sent to",
+      async () => {
+        const { default: UsersController } = await import(
+          "@Controllers/users.ts"
+        );
+        const { VERIFICATION } = IdentificationPurpose;
+        const { EMAIL } = IdentificationMethod;
+        const userId = user!._id.toString();
+
+        const verifyEmail = async (current: string) => {
+          await UserModel.updateOne(userId, {
+            email: "own@x.ly",
+            isEmailVerified: false,
+          });
+          await Store.del(`otpCooldown:${VERIFICATION}:${userId}:email`);
+
+          const { token, otp } = await UsersIdentificationController.request(
+            VERIFICATION,
+            EMAIL,
+            { username: Username },
+          );
+          await UserModel.updateOne(userId, { email: current });
+
+          const { contact } = await UsersIdentificationController.verify<
+            { userId: string }
+          >(token, otp, VERIFICATION, EMAIL);
+          const Refusal = await rejection(
+            UsersController.verify(EMAIL, userId, contact),
+          );
+          const { isEmailVerified } = (await UserModel.findOne(userId))!;
+
+          return { refused: !!Refusal, isEmailVerified };
+        };
+
+        expect(await verifyEmail("own@x.ly")).toEqual({
+          refused: false,
+          isEmailVerified: true,
+        });
+        expect(await verifyEmail("someone-else@x.ly")).toEqual({
+          refused: true,
+          isEmailVerified: false,
+        });
+      },
+    );
 
     await Database.connection.drop();
     await Database.disconnect();

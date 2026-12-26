@@ -120,6 +120,85 @@ Deno.test("OTP request: a refused SMS fails the request", async () => {
   });
 });
 
+const requestEmailOtp = (user: { _id: ObjectId }) =>
+  UsersIdentificationController.request(
+    IdentificationPurpose.VERIFICATION,
+    IdentificationMethod.EMAIL,
+    { _id: user._id },
+  );
+
+Deno.test("OTP request: the email goes to the user through Triggers", async () => {
+  const user = { _id: new ObjectId(), email: "jane@x.ly" };
+  const { ThunderSDK } = await import("triggers");
+  const { send } = ThunderSDK.notifications;
+  const configuration = Env.configuration;
+  const sent: any[] = [];
+
+  Env.configuration = {
+    ...configuration,
+    NOTIFICATIONS_PROVIDER: "triggers",
+    TRIGGERS_HOST: "http://triggers.qa.invalid",
+    TRIGGERS_API_KEY: "qa-dummy",
+    TRIGGERS_WORKSPACE_ID: "6b1059373e5776be1f4fdcb2",
+  };
+  (ThunderSDK.notifications as any).send = ({ body }: any) => {
+    sent.push(body);
+    return Promise.resolve({ _id: "t1" });
+  };
+
+  try {
+    await simulate(false, user, async (log) => {
+      const { otp } = await requestEmailOtp(user);
+
+      equal(log.sends, []);
+      equal(sent.length, 1);
+      // No receiverProvider: Triggers uses the primary one, as for in-app.
+      equal(sent[0].receiverProvider, undefined);
+      equal(sent[0].receiverFilters, { _id: { $in: [user._id.toString()] } });
+      equal(Object.keys(sent[0].providers), ["email"]);
+      nodeAssert.ok(sent[0].providers.email.title);
+      nodeAssert.match(sent[0].providers.email.body, new RegExp(`${otp}$`));
+    });
+
+    // The receivers endpoint leaves these out: fail instead of never arriving.
+    for (
+      const extra of [
+        { email: undefined },
+        { isBlocked: true },
+        { deletionAt: new Date() },
+        { username: "root" },
+      ]
+    ) {
+      const other = { ...user, _id: new ObjectId(), ...extra };
+
+      await simulate(false, other, async () => {
+        await nodeAssert.rejects(requestEmailOtp(other), /not available for/);
+      });
+    }
+    equal(sent.length, 1);
+  } finally {
+    (ThunderSDK.notifications as any).send = send;
+    Env.configuration = configuration;
+  }
+});
+
+Deno.test("OTP request: email is refused under Notify, and SMS is unaffected", async () => {
+  const user = {
+    _id: new ObjectId(),
+    email: "jane@x.ly",
+    phone: "+218910000003",
+  };
+
+  await simulate(false, user, async (log) => {
+    await nodeAssert.rejects(requestEmailOtp(user), /not available yet/);
+    equal(log.sends, []);
+
+    // The refusal costs nothing: an SMS code can be asked for straight away.
+    await requestOtp(user);
+    equal(log.sends.length, 1);
+  });
+});
+
 // --- not critical: logged, never thrown ---------------------------------------------
 
 registerActivityEvents();

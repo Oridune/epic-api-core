@@ -16,7 +16,7 @@ import e from "validator";
 import { type RouterContext, Status } from "oak";
 import { UserModel, UsernameValidator } from "@Models/user.ts";
 import OauthController from "@Controllers/oauth.ts";
-import { sendNotification } from "@Lib/notifications.ts";
+import { canSendEmail, sendNotification } from "@Lib/notifications.ts";
 import { I18next } from "@I18n";
 import verifyHuman from "@Middlewares/verifyHuman.ts";
 
@@ -59,10 +59,22 @@ export default class UsersIdentificationController extends BaseController {
     return `otpChallenge:${hash(token)}`;
   }
 
+  /** Email has limits and a current code of its own, so it never affects SMS. */
+  static userKey(
+    purpose: string,
+    userId: unknown,
+    method?: IdentificationMethod | null,
+  ) {
+    return `${purpose}:${userId}` +
+      (method === IdentificationMethod.EMAIL ? ":email" : "");
+  }
+
   static async sign(
     purpose: IdentificationPurpose | (string & {}),
     method?: IdentificationMethod | null,
     payload?: Record<string, any>,
+    /** The email the code goes to. Kept on our side: the token is readable. */
+    contact?: string,
   ) {
     const OTP = Math.floor(100000 + Math.random() * 900000);
     const ExpiresInMs = UsersIdentificationController
@@ -84,10 +96,12 @@ export default class UsersIdentificationController extends BaseController {
 
     const Key = UsersIdentificationController.challengeKey(Token);
 
-    await Store.set(Key, 1, { expiresInMs: ExpiresInMs });
+    await Store.set(Key, contact ?? 1, { expiresInMs: ExpiresInMs });
 
     if (typeof payload?.userId === "string") {
-      const CurrentKey = `otpCurrentChallenge:${purpose}:${payload.userId}`;
+      const CurrentKey = `otpCurrentChallenge:${
+        UsersIdentificationController.userKey(purpose, payload.userId, method)
+      }`;
       const Previous = await Store.get<string>(CurrentKey);
 
       // Requesting a new code cancels the previous one.
@@ -107,7 +121,9 @@ export default class UsersIdentificationController extends BaseController {
   ) {
     const Key = UsersIdentificationController.challengeKey(token);
 
-    if (!(await Store.get(Key))) {
+    const Contact = await Store.get<string | number>(Key);
+
+    if (!Contact) {
       throw new Error(
         "This code has expired, has already been used, or was cancelled by a newer one! Please request a new code.",
       );
@@ -117,6 +133,7 @@ export default class UsersIdentificationController extends BaseController {
       T & {
         challengeId: string;
         method?: IdentificationMethod | null;
+        contact?: string;
       }
     >({
       type: (method ?? "direct") + "_identification_" + purpose,
@@ -139,6 +156,8 @@ export default class UsersIdentificationController extends BaseController {
     // A code is single use.
     await Store.del(Key, `${Key}:attempts`);
 
+    if (typeof Contact === "string") Payload.contact = Contact;
+
     return Payload;
   }
 
@@ -149,19 +168,36 @@ export default class UsersIdentificationController extends BaseController {
     metadata?: Record<string, any>,
     language?: string,
   ) {
-    if (method === "email") {
+    const IsEmail = method === IdentificationMethod.EMAIL;
+
+    if (IsEmail && !(await canSendEmail())) {
       throw new Error("Email notification provider not available yet!");
     }
 
     const User = await UserModel.findOne(userFilter).project({
       _id: 1,
       [method]: 1,
+      ...(IsEmail && { username: 1, isBlocked: 1, deletionAt: 1 }),
     });
 
     if (!User) throw new Error(`User not found!`);
 
-    // Every code costs us an SMS, so limit how often one can be asked for.
-    const CooldownKey = `otpCooldown:${purpose}:${User._id}`;
+    // Triggers reads the email from our receivers endpoint, which leaves these
+    // users out (helpers/notificationReceivers.ts): the code would never arrive.
+    if (
+      IsEmail &&
+      (!User.email || User.isBlocked || User.deletionAt ||
+        User.username === "root")
+    ) throw new Error("Email codes are not available for this user!");
+
+    const UserKey = UsersIdentificationController.userKey(
+      purpose,
+      User._id,
+      method,
+    );
+
+    // Every code costs us a message, so limit how often one can be asked for.
+    const CooldownKey = `otpCooldown:${UserKey}`;
     const CooldownAt = await Store.timestamp(CooldownKey);
 
     if (typeof CooldownAt === "number") {
@@ -179,7 +215,7 @@ export default class UsersIdentificationController extends BaseController {
       );
     }
 
-    const Sends = await Store.incr(`otpSends:${purpose}:${User._id}`, {
+    const Sends = await Store.incr(`otpSends:${UserKey}`, {
       expiresInMs: 60 * 60 * 1000,
     });
 
@@ -197,20 +233,25 @@ export default class UsersIdentificationController extends BaseController {
       purpose,
       method,
       { userId: User._id.toString(), ...metadata },
+      IsEmail ? User.email : undefined,
     );
 
     if (!Env.is(EnvType.TEST)) {
       const t = I18next.translator(language);
 
-      // The code is the point of the request: if the SMS cannot be sent, the
+      const body = t(`Please use this code to verify your account {{otp}}`, {
+        otp: Challenge.otp,
+      });
+
+      // The code is the point of the request: if it cannot be sent, the
       // request fails.
       await sendNotification({
-        phones: [User.phone!],
-        sms: {
-          body: t(`Please use this code to verify your account {{otp}}`, {
-            otp: Challenge.otp,
-          }),
-        },
+        ...(IsEmail
+          ? {
+            users: [User._id],
+            email: { title: t("Your verification code"), body },
+          }
+          : { phones: [User.phone!], sms: { body } }),
         critical: true,
       });
 

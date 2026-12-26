@@ -53,6 +53,7 @@ const push = {
   metadata: { k: "v" },
 };
 const sms = { body: "code 1234" };
+const email = { title: "Your code", body: "code 1234" };
 
 const axiosError = (
   status?: number,
@@ -91,6 +92,13 @@ Deno.test("build: phones with the contacts provider, nothing without it", () => 
   }]);
   equal(buildTriggersSends({ phones, sms }), []);
   equal(buildTriggersSends({ phones, push }, "c"), []);
+});
+
+Deno.test("build: email goes to users through the primary receiver source", () => {
+  equal(buildTriggersSends({ users: [A], email }), [{
+    receiverFilters: { _id: { $in: [A] } },
+    providers: { email },
+  }]);
 });
 
 Deno.test("build: users and phones in one notification, users first", () => {
