@@ -139,11 +139,27 @@ export default class UsersController extends BaseController {
     }), opts?.databaseSession);
   }
 
-  static async verify(method: IdentificationMethod, userId: string) {
+  static async verify(
+    method: IdentificationMethod,
+    userId: string,
+    /** The email the code was sent to. */
+    contact?: string,
+  ) {
     switch (method) {
-      case IdentificationMethod.EMAIL:
-        await UserModel.updateOne(userId, { isEmailVerified: true });
+      case IdentificationMethod.EMAIL: {
+        // A code proves the address it was sent to, not one set since then.
+        const { matchedCount } = await UserModel.updateOne(
+          contact ? { _id: new ObjectId(userId), email: contact } : userId,
+          { isEmailVerified: true },
+        );
+
+        if (contact && !matchedCount) {
+          throw new Error(
+            "This code was sent to a different email! Please request a new code.",
+          );
+        }
         break;
+      }
 
       case IdentificationMethod.PHONE:
         await UserModel.updateOne(userId, { isPhoneVerified: true });
@@ -628,7 +644,11 @@ export default class UsersController extends BaseController {
               Body.method,
             ).catch(e.error));
 
-        await UsersController.verify(Body.method, Payload.userId);
+        await UsersController.verify(
+          Body.method,
+          Payload.userId,
+          Payload.contact,
+        );
 
         // await verifyUserQueue.enqueue({
         //   data: {
