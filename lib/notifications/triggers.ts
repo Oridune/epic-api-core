@@ -7,9 +7,10 @@ import type { TNotification } from "@Lib/notifications.ts";
 type send$body = Parameters<typeof ThunderSDK.notifications.send>[0]["body"];
 
 // The Triggers backend, used when NOTIFICATIONS_PROVIDER is `triggers`. We
-// send user ids (or phones) and Triggers reads each receiver's phone and push
-// tokens back from our receiver endpoints. Also mints the inbox token, which
-// needs only the Triggers connection, whichever provider is sending.
+// send user ids (or phones) and Triggers reads each receiver's phone, email
+// and push tokens back from our receiver endpoints. Also mints the inbox
+// token, which needs only the Triggers connection, whichever provider is
+// sending.
 
 // --- connection ------------------------------------------------------------------
 
@@ -101,8 +102,10 @@ export const buildTriggersSends = (
   contactsProviderId?: string,
 ): send$body[] => {
   const sms = notification.sms && escapeTexts(notification.sms);
+  const email = notification.email && escapeTexts(notification.email);
   const providers = {
     ...(sms && { sms }),
+    ...(email && { email }),
     ...(notification.push && { push: escapeTexts(notification.push) }),
     ...(notification.inApp && { "in-app": escapeTexts(notification.inApp) }),
   };

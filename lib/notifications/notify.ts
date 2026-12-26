@@ -108,6 +108,15 @@ export const sendThroughNotify = async (notification: TNotification) => {
     await Env.get("NOTIFY_APP_ID", true),
   );
   const errors: unknown[] = [];
+
+  if (notification.email) {
+    errors.push(
+      new Error(
+        "Notify has no email channel: email needs NOTIFICATIONS_PROVIDER=triggers",
+      ),
+    );
+  }
+
   const notify = bodies.length ? await notifyClient() : undefined;
 
   for (const body of bodies) {
