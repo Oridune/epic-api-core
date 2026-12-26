@@ -1,5 +1,6 @@
-import type { ObjectId } from "mongo";
+import { ObjectId } from "mongo";
 import { Env } from "@Core/common/env.ts";
+import { type TPushCategory, UserModel } from "@Models/user.ts";
 import { sendThroughNotify } from "@Lib/notifications/notify.ts";
 import { sendThroughTriggers } from "@Lib/notifications/triggers.ts";
 
@@ -35,6 +36,15 @@ export type TNotification = {
     metadata?: Record<string, unknown>;
   };
   /**
+   * Lets a user turn this kind of phone alert off (User.mutedPush). Only the
+   * push is dropped, never the in-app item, SMS or email; a push with no in-app
+   * item becomes one, so nothing is lost. Left out: always sent. Leave it out
+   * for codes, invites, money and staff work.
+   */
+  category?: TPushCategory;
+  /** The in-app item is sent on its own, or not wanted: a muted push just ends. */
+  pushOnly?: boolean;
+  /**
    * true: the operation needs this notification (an OTP), so a failed send
    * rejects. Default: a failed send is logged and the caller carries on.
    */
@@ -46,6 +56,59 @@ export type TNotification = {
 export const canSendEmail = async () =>
   (await Env.get("NOTIFICATIONS_PROVIDER", true))?.trim().toLowerCase() ===
     "triggers";
+
+/** The notification as it goes out: whole to `users`, without its push to `muted`. */
+export const withoutMutedPush = (
+  notification: TNotification,
+  users: string[],
+  muted: string[],
+): TNotification[] => {
+  if (!muted.length) return [{ ...notification, users }];
+
+  const open = users.filter((id) => !muted.includes(id));
+  const { push } = notification;
+  const inApp = notification.inApp ??
+    (push && !notification.pushOnly
+      ? { ...push, title: push.title ?? "" }
+      : undefined);
+
+  return [
+    ...(open.length || notification.phones?.length
+      ? [{ ...notification, users: open }]
+      : []),
+    ...(inApp || notification.sms || notification.email
+      ? [{
+        ...notification,
+        users: muted,
+        phones: undefined,
+        push: undefined,
+        inApp,
+      }]
+      : []),
+  ];
+};
+
+/** Who turned this kind off. A failed lookup mutes nobody: better one alert too many. */
+const mutedUsers = async (
+  users: string[],
+  category: TPushCategory,
+): Promise<string[]> => {
+  try {
+    const found = await UserModel.find({
+      _id: { $in: users.map((id) => new ObjectId(id)) },
+      mutedPush: category,
+    } as never).project({ _id: 1 });
+
+    return found.map((user) => String(user._id));
+  } catch (error) {
+    console.error(
+      "[notifications] muted lookup failed:",
+      error instanceof Error ? error.message : error,
+    );
+
+    return [];
+  }
+};
 
 export const sendNotification = async (
   notification: TNotification,
@@ -70,13 +133,17 @@ export const sendNotification = async (
 
     const send = name === "triggers" ? sendThroughTriggers : sendThroughNotify;
 
+    const users = [...new Set(notification.users?.map(String))]
+      .filter((id) => !ignored.includes(id));
+    const muted = notification.category && notification.push && users.length
+      ? await mutedUsers(users, notification.category)
+      : [];
+
     // Each backend sends everything it can and returns the errors of what
     // failed; it rejects only when nothing could be sent at all.
-    errors = await send({
-      ...notification,
-      users: [...new Set(notification.users?.map(String))]
-        .filter((id) => !ignored.includes(id)),
-    });
+    errors = (await Promise.all(
+      withoutMutedPush(notification, users, muted).map(send),
+    )).flat();
   } catch (error) {
     errors = [error];
   }

@@ -573,19 +573,10 @@ export default class WalletController extends BaseController {
 
         const TargetAccountId = new ObjectId(ctx.router.state.auth.accountId);
 
-        const targets = [
-          ...(Query.sent ? [{ from: TargetAccountId }] : []),
-          ...(Query.received ? [{ to: TargetAccountId }] : []),
-        ];
-
-        const TransactionListBaseConditions = {
-          ...normalizeFilters(Query.filters),
-          ...(targets.length === 1 ? targets[0] : {
-            $or: targets.length ? targets : [
-              { from: TargetAccountId },
-              { to: TargetAccountId },
-            ],
-          }),
+        // Repeated in each side of the `$or`, so that each one matches its whole
+        // index (`WalletMovementIndexes`): counted without reading the movements,
+        // and listed newest first without sorting them all.
+        const Scope: Record<string, unknown> = {
           ...Params,
           ...(Query.range instanceof Array
             ? {
@@ -595,6 +586,22 @@ export default class WalletController extends BaseController {
               },
             }
             : {}),
+        };
+
+        const sent = { from: TargetAccountId, ...Scope };
+        const received = { to: TargetAccountId, ...Scope };
+
+        const TransactionListBaseConditions = {
+          // The wallet and the range asked for win over a filter on the same field.
+          ...Object.fromEntries(
+            Object.entries(normalizeFilters(Query.filters) ?? {})
+              .filter(([key]) => !(key in Scope)),
+          ),
+          ...(!!Query.sent === !!Query.received
+            ? { $or: [sent, received] }
+            : Query.sent
+            ? sent
+            : received),
         };
 
         const TransactionListQuery = TransactionModel.search(Query.search)

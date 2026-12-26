@@ -63,6 +63,20 @@ TransactionModel.pre("update", (details) => {
   };
 });
 
+// An account's movements in one wallet, newest first: its list, its count and
+// the revenue chart. They replace `{ from: 1 }` and `{ to: 1 }`, which read
+// every movement the account ever had.
+export const WalletMovementIndexes = [
+  {
+    name: "walletMovementsFrom",
+    key: { from: 1, type: 1, currency: 1, createdAt: -1 },
+  },
+  {
+    name: "walletMovementsTo",
+    key: { to: 1, type: 1, currency: 1, createdAt: -1 },
+  },
+] as const;
+
 TransactionModel.createIndex(
   {
     key: { sessionId: 1 },
@@ -84,14 +98,6 @@ TransactionModel.createIndex(
     background: true,
   },
   {
-    key: { from: 1 },
-    background: true,
-  },
-  {
-    key: { to: 1 },
-    background: true,
-  },
-  {
     key: { tags: 1 },
     background: true,
   },
@@ -108,4 +114,8 @@ TransactionModel.createIndex(
     default_language: "none",
     background: true,
   },
+  ...WalletMovementIndexes.map((index) => ({
+    ...index,
+    background: true,
+  })),
 );

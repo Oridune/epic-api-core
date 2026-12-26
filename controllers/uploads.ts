@@ -31,6 +31,30 @@ export type SignUploadOptions = {
   expiresInMs?: number;
 };
 
+// The folder a route uploads to.
+const resolveLocation = async (
+  ctx: IRequestContext<RouterContext<string>>,
+  options?: SignUploadOptions,
+  query?: Record<string, unknown>,
+) => {
+  const Location = typeof options?.location === "function"
+    ? await options.location(ctx)
+    : typeof options?.location === "string"
+    ? options.location
+    : "/public/";
+
+  const Injection: Record<string, unknown> = {
+    ...ctx.router.state.auth,
+    ...query,
+    ...ctx.router.params,
+  };
+
+  return Location.replace(
+    /{{\s*([^{}\s]*)\s*}}/g,
+    (match, key) => Injection[key] !== undefined ? `${Injection[key]}` : match,
+  );
+};
+
 @Controller("/uploads/", { group: "System", name: "uploads" })
 export default class UploadsController extends BaseController {
   static UploadTokenType = "upload_request";
@@ -72,23 +96,7 @@ export default class UploadsController extends BaseController {
           { name: `${route.scope}.query` },
         );
 
-        let Location = typeof options?.location === "function"
-          ? await options.location(ctx)
-          : typeof options?.location === "string"
-          ? options.location
-          : "/public/";
-
-        const Injection: Record<string, unknown> = {
-          ...ctx.router.state.auth,
-          ...Query,
-          ...ctx.router.params,
-        };
-
-        Location = Location.replace(
-          /{{\s*([^{}\s]*)\s*}}/g,
-          (match, key) =>
-            Injection[key] !== undefined ? `${Injection[key]}` : match,
-        );
+        const Location = await resolveLocation(ctx, options, Query);
 
         const { name, alt, contentType, contentLength, ...restQuery } = Query;
 
@@ -208,7 +216,14 @@ export default class UploadsController extends BaseController {
               );
             }
 
-            return (await onDelete(ctx, Uploads.deleteObject.bind(Uploads)) ??
+            // The URL comes from the caller: only a file in this route's own
+            // folder is deleted, never another record's.
+            const location = await resolveLocation(ctx, options);
+
+            return (await onDelete(
+              ctx,
+              (url, opts) => Uploads.deleteObject(url, { location, ...opts }),
+            ) ??
               Response.true());
           },
         });

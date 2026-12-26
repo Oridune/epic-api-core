@@ -72,15 +72,26 @@ export class Uploads {
     ).getObject(objectUrl, options);
   }
 
+  // Never throws: every caller has already removed the file from its record, so
+  // a file that could not be deleted is only left behind in the storage.
   static async deleteObject(
     objectUrl: string | IParsedObjectUrl,
     options?: IObjectLocation
   ): Promise<void> {
-    (
-      await this.getProvider(
+    try {
+      const provider = await this.getProvider(
         options?.provider ?? (await Env.get("UPLOADS_PROVIDER"))
-      )
-    ).deleteObject(objectUrl, options);
+      );
+
+      await provider.deleteObject(
+        typeof objectUrl === "string"
+          ? await provider.parseObjectUrl(objectUrl, options)
+          : objectUrl,
+        options
+      );
+    } catch (error) {
+      console.error("[uploads] delete failed", objectUrl, error);
+    }
   }
 
   static async parseObjectUrl(
