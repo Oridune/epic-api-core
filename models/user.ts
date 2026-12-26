@@ -68,6 +68,20 @@ export enum Gender {
   OTHER = "other",
 }
 
+/** The kinds of phone alert a user can turn off. */
+export const PushCategories = [
+  "shipments",
+  "comments",
+  "orders",
+  "support",
+  "community",
+] as const;
+
+export type TPushCategory = (typeof PushCategories)[number];
+
+/** What is off, not what is on: a kind added later starts on for everyone. */
+export const MutedPushSchema = e.array(e.in([...PushCategories])).max(50);
+
 export const UpdateUserSchema = e.object({
   fname: PersonNameValidator(),
   mname: e.optional(PersonNameValidator()),
@@ -164,6 +178,7 @@ export const UserSchema = CreateUserSchema.extends(
     loginCount: e.optional(e.number({ cast: true })).default(0),
     failedLoginAttempts: e.optional(e.number({ cast: true })).default(0),
     fcmDeviceTokens: e.optional(e.array(e.string())),
+    mutedPush: e.optional(MutedPushSchema),
     passkeys: e.optional(
       e.array(
         e.object({
@@ -196,6 +211,20 @@ UserModel.pre("update", (details) => {
     updatedAt: new Date(),
   };
 });
+
+// The users list, newest change first: without it every user is read and
+// sorted to show one page. Username, names and phone need nothing more: the
+// search uses `searchUser` below.
+//
+// And the accounts due for deletion, looked up at every start. Sparse: almost
+// no user has the date, and `deletionAt: null` must not pick this index.
+//
+// Not registered with `createIndex`, which holds up the start until an index is
+// built: an application with many users builds these in the background.
+export const UserIndexes = [
+  { name: "userListUpdatedAt", key: { updatedAt: -1 } },
+  { name: "userDeletionAt", key: { deletionAt: 1 }, sparse: true },
+] as const;
 
 UserModel.createIndex(
   {

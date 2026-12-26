@@ -217,6 +217,27 @@ export default class OauthPoliciesController extends BaseController {
     });
   }
 
+  // Every permission a route asks for, by controller: the roles screen offers
+  // them to choose from.
+  @Get("/permissions/")
+  public permissions() {
+    return new Versioned().add("1.0.0", {
+      shape: () => ({
+        return: responseValidator(e.record(e.array(e.string()))).toSample(),
+      }),
+      handler: (ctx: IRequestContext<RouterContext<string>>) => {
+        const Permissions: Record<string, string[]> = {};
+
+        for (const { scope, options } of ctx.routes) {
+          const Names = Permissions[scope] ??= [];
+          if (!Names.includes(options.name)) Names.push(options.name);
+        }
+
+        return Response.data(Permissions);
+      },
+    });
+  }
+
   @Get("/me/")
   public me() {
     return new Versioned().add("1.0.0", {

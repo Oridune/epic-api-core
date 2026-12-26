@@ -29,6 +29,7 @@ import {
   CreateUserSchema,
   DeviceReportPayloadSchema,
   EmailValidator,
+  MutedPushSchema,
   PasswordValidator,
   PhoneValidator,
   TUserInput,
@@ -294,6 +295,7 @@ export default class UsersController extends BaseController {
         e.object({
           geoPoint: e.optional(GeoPointSchema),
           deviceLog: e.optional(DeviceReportPayloadSchema),
+          mutedPush: e.optional(MutedPushSchema),
         }),
       ),
       { nullish: true },
@@ -302,7 +304,13 @@ export default class UsersController extends BaseController {
     return Versioned.add("1.0.0", {
       shape: () => ({
         body: BodySchema.toSample(),
-        return: responseValidator(e.partial(UpdateUserSchema)).toSample(),
+        return: responseValidator(
+          e.partial(
+            UpdateUserSchema.extends(
+              e.object({ mutedPush: e.optional(MutedPushSchema) }),
+            ),
+          ),
+        ).toSample(),
       }),
       handler: async (ctx: IRequestContext<RouterContext<string>>) => {
         if (!ctx.router.state.auth) ctx.router.throw(Status.Unauthorized);
@@ -753,15 +761,16 @@ export default class UsersController extends BaseController {
               }
               : {}),
           })
+          // Before the projection: after it, the sort can't use an index.
+          .sort(Query.sort)
+          .skip(Query.offset)
+          .limit(Query.limit)
           .project({
             password: 0,
             passwordHistory: 0,
             passkeys: 0,
             deviceLoginHistory: 0,
           })
-          .sort(Query.sort)
-          .skip(Query.offset)
-          .limit(Query.limit)
           .populate(
             "collaborates",
             CollaboratorModel.populateOne("account", AccountModel, {
@@ -854,9 +863,13 @@ export default class UsersController extends BaseController {
 
         if (Query.project) UserQuery.project(Query.project);
 
-        return Response.data({
-          user: await UserQuery,
-        });
+        const User = await UserQuery;
+
+        // Always a list here: the app shows its switches only when it is there,
+        // so a build that reaches an older server shows none.
+        if (User && !Query.project) User.mutedPush ??= [];
+
+        return Response.data({ user: User });
       },
     });
   }
