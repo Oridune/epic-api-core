@@ -103,7 +103,12 @@ export const syncUserVerifiedRole = async (
 
   const Verified = await isUserVerified(User);
 
-  const Role = Verified ? options?.verifiedRole ?? "user" : "unverified";
+  // Only the two automatic roles move here. A role that staff gave stays.
+  const Role = !["user", "unverified"].includes(User.role)
+    ? User.role
+    : Verified
+    ? options?.verifiedRole ?? "user"
+    : "unverified";
 
   if (User.role !== Role) await UserModel.updateOne(User._id, { role: Role });
 

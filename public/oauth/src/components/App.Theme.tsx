@@ -24,6 +24,11 @@ import { LoadingFormPage } from "./pages/LoadingForm";
 
 import Logo from "../assets/logo.png";
 
+// Without the query: it can hold a permit. Set before anything else, because a
+// page reports its first view before the tracker below is started.
+const PageLocation = window.location.origin + window.location.pathname;
+ReactGA4.set({ page_location: PageLocation });
+
 export const AppTheme = () => {
   const [locizeInit, setLocizeInit] = React.useState(false);
   const { app, loading, integrations } = useOauthApp();
@@ -84,7 +89,9 @@ export const AppTheme = () => {
 
   React.useEffect(() => {
     if (integrations.googleAnalytics4?.publicKey) {
-      ReactGA4.initialize(integrations.googleAnalytics4?.publicKey);
+      ReactGA4.initialize(integrations.googleAnalytics4?.publicKey, {
+        gtagOptions: { page_location: PageLocation },
+      });
     }
   }, [integrations.googleAnalytics4]);
 

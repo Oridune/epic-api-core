@@ -333,7 +333,7 @@ export class Wallet {
     if (Enabled && typeof wallet.digest !== "string") {
       const NewDigest = await this.createBalanceDigest(wallet);
 
-      await WalletModel.updateOneOrFail(
+      const { modifications } = await WalletModel.updateOneOrFail(
         {
           _id: wallet._id,
           updatedAt: wallet.updatedAt,
@@ -345,6 +345,8 @@ export class Wallet {
       });
 
       wallet.digest = NewDigest;
+      // A transfer finds the wallet by this date when it writes the balance.
+      wallet.updatedAt = modifications.updatedAt;
 
       return wallet;
     }
@@ -429,7 +431,16 @@ export class Wallet {
         throw new Error("Could not create a wallet because account not found!");
       }
 
-      Wallet = await this.create(Account.createdFor, Account._id, options);
+      Wallet = await this.create(Account.createdFor, Account._id, options)
+        .catch(async (error: { code?: number }) => {
+          // Another request created it first. Inside a transaction the
+          // duplicate has already ended the transaction.
+          if (options?.databaseSession || error?.code !== 11000) throw error;
+
+          return (await WalletModel.findOne(filters).project({
+            transactions: 0,
+          }))!;
+        });
     }
 
     return await this.invalidateTamper(Wallet, options);
@@ -481,6 +492,18 @@ export class Wallet {
 
   static roundTwo(amount: number) {
     return Math.round((amount + Number.EPSILON) * 100) / 100;
+  }
+
+  /**
+   * Metadata sent by a client. Our own code marks its movements with `fx...`
+   * and `is...` keys (`fxFloat` opens the import custody lock), so a caller
+   * cannot set those.
+   */
+  static callerMetadata<T>(metadata?: Record<string, T>) {
+    return metadata &&
+      Object.fromEntries(
+        Object.entries(metadata).filter(([key]) => !/^(fx|is)[A-Z]/.test(key)),
+      );
   }
 
   static getTransferApproval?: (
@@ -636,7 +659,7 @@ export class Wallet {
       WalletB.digest = WalletBDigest;
 
       // Debit Balance
-      const { modifications: modificationsA } = await WalletModel.updateOne(
+      const { modifications: modificationsA } = await WalletModel.updateOneOrFail(
         {
           _id: WalletA._id,
           updatedAt: WalletA.updatedAt,
@@ -654,7 +677,7 @@ export class Wallet {
       WalletA.updatedAt = modificationsA.updatedAt;
 
       // Credit Balance
-      const { modifications: modificationsB } = await WalletModel.updateOne(
+      const { modifications: modificationsB } = await WalletModel.updateOneOrFail(
         {
           _id: WalletB._id,
           updatedAt: WalletB.updatedAt,
@@ -723,6 +746,10 @@ export class Wallet {
         }, { session }),
       };
     }, options.databaseSession);
+
+    // The record keeps both sides' balances; the answer may go to either side.
+    delete Result.transaction.senderPreviousBalance;
+    delete Result.transaction.receiverPreviousBalance;
 
     if (options.backgroundEvent) {
       Events.dispatch("wallet.transfer", { detail: Result });

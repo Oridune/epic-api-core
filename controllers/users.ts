@@ -15,6 +15,7 @@ import {
 } from "@Core/common/mod.ts";
 import { Store } from "@Core/common/store.ts";
 import {
+  assertNoSecretFields,
   normalizeFilters,
   queryValidator,
   responseValidator,
@@ -29,6 +30,7 @@ import {
   CreateUserSchema,
   DeviceReportPayloadSchema,
   EmailValidator,
+  isPastUserReference,
   MutedPushSchema,
   PasswordValidator,
   PhoneValidator,
@@ -50,7 +52,8 @@ import UsersIdentificationController, {
 } from "@Controllers/usersIdentification.ts";
 import UploadsController from "@Controllers/uploads.ts";
 import { Database } from "@Database";
-import { allowPopulate } from "@Helpers/utils.ts";
+import { AccountPrivateFields, allowPopulate } from "@Helpers/utils.ts";
+import { assertGrantableRole, assertMayBlock } from "@Helpers/grantableRole.ts";
 import {
   syncUserVerifiedRole,
   // updatePasswordQueue,
@@ -97,7 +100,7 @@ export default class UsersController extends BaseController {
     const CollaboratorId = new ObjectId();
 
     const Password = bcryptHash(
-      user.password ?? Math.random().toString(36) + Date.now().toString(36),
+      user.password ?? crypto.randomUUID(),
     );
 
     return Database.transaction(async (session) => ({
@@ -140,35 +143,25 @@ export default class UsersController extends BaseController {
     }), opts?.databaseSession);
   }
 
+  /** `target` is the address the code was sent to: it may have changed since. */
   static async verify(
     method: IdentificationMethod,
     userId: string,
-    /** The email the code was sent to. */
-    contact?: string,
+    target?: string,
   ) {
-    switch (method) {
-      case IdentificationMethod.EMAIL: {
-        // A code proves the address it was sent to, not one set since then.
-        const { matchedCount } = await UserModel.updateOne(
-          contact ? { _id: new ObjectId(userId), email: contact } : userId,
-          { isEmailVerified: true },
-        );
+    if (
+      !target ||
+      ![IdentificationMethod.EMAIL, IdentificationMethod.PHONE].includes(method)
+    ) throw e.error("Please request a new code!");
 
-        if (contact && !matchedCount) {
-          throw new Error(
-            "This code was sent to a different email! Please request a new code.",
-          );
-        }
-        break;
-      }
+    const { matchedCount } = await UserModel.updateOne(
+      { _id: new ObjectId(userId), [method]: target },
+      method === IdentificationMethod.EMAIL
+        ? { isEmailVerified: true }
+        : { isPhoneVerified: true },
+    );
 
-      case IdentificationMethod.PHONE:
-        await UserModel.updateOne(userId, { isPhoneVerified: true });
-        break;
-
-      default:
-        throw new Error(`Invalid identification method for verification!`);
-    }
+    if (!matchedCount) throw e.error("Please request a new code!");
   }
 
   static async scheduleDeletion(
@@ -194,10 +187,11 @@ export default class UsersController extends BaseController {
     const QuerySchema = e.object(
       {
         reference: e.any().custom(async (ctx) => {
-          if (typeof ctx.output === "string") {
-            const { error } = await UserReferenceValidator().try(ctx.output);
-            if (error) ctx.output = undefined;
-          }
+          if (
+            typeof ctx.output !== "string" ||
+            (await UserReferenceValidator().try(ctx.output)).error ||
+            !(await isPastUserReference(ctx.output))
+          ) ctx.output = undefined;
         }),
       },
       { allowUnexpectedProps: true },
@@ -258,6 +252,9 @@ export default class UsersController extends BaseController {
           { name: `${route.scope}.body` },
         );
 
+        // Not the visitor's to choose. Ignored, so that no client fails.
+        const { avatar: _avatar, tags: _tags, ...Profile } = Body;
+
         const User = await Database.transaction(async (session) => {
           const {
             password: _,
@@ -269,7 +266,7 @@ export default class UsersController extends BaseController {
             await UsersController.create({
               oauthApp: new ObjectId(Params.oauthAppId),
               reference: Query.reference,
-              ...Body,
+              ...Profile,
             }, { databaseSession: session })
           ).user;
 
@@ -429,6 +426,9 @@ export default class UsersController extends BaseController {
             },
             failedLoginAttempts: 0,
             deletionAt: null,
+            // Every session ends below; so do the phone alerts. A new sign-in
+            // adds the device back.
+            fcmDeviceTokens: [] as string[],
           },
         );
 
@@ -645,6 +645,7 @@ export default class UsersController extends BaseController {
           (ctx.router.state.verifyTokenPayload =
             await UsersIdentificationController.verify<{
               userId: string;
+              target?: string;
             }>(
               Body.token,
               Body.code,
@@ -652,10 +653,18 @@ export default class UsersController extends BaseController {
               Body.method,
             ).catch(e.error));
 
+        // Parcel tracking and local transfers send codes of the same kind that
+        // name no user. An update without an id changes the first user there is.
+        if (!ObjectId.isValid(Payload.userId)) {
+          throw e.error(
+            "This code has expired, has already been used, or was cancelled by a newer one! Please request a new code.",
+          );
+        }
+
         await UsersController.verify(
           Body.method,
           Payload.userId,
-          Payload.contact,
+          Payload.target,
         );
 
         // await verifyUserQueue.enqueue({
@@ -741,6 +750,8 @@ export default class UsersController extends BaseController {
           }
         } else tags = Query.excludeTags;
 
+        assertNoSecretFields(Object.keys(Query.sort));
+
         // Fetch users
         const UsersListQuery = UserModel.search(Query.search)
           .filter({
@@ -770,10 +781,13 @@ export default class UsersController extends BaseController {
             passwordHistory: 0,
             passkeys: 0,
             deviceLoginHistory: 0,
+            deviceToken: 0,
+            locationHistory: 0,
           })
           .populate(
             "collaborates",
             CollaboratorModel.populateOne("account", AccountModel, {
+              project: AccountPrivateFields,
               disabled: !allowPopulate(
                 /^collaborates\.account.*/,
                 Query.project,
@@ -784,6 +798,15 @@ export default class UsersController extends BaseController {
 
         if (Query.project) UsersListQuery.project(Query.project);
 
+        const Users = await UsersListQuery;
+
+        // The staff screen shows how many devices a user has, not which.
+        for (const User of Users) {
+          if (User.fcmDeviceTokens) {
+            User.fcmDeviceTokens = User.fcmDeviceTokens.map(() => "hidden");
+          }
+        }
+
         return Response.data({
           totalCount: Query.includeTotalCount
             ? await Store.cache(
@@ -792,7 +815,7 @@ export default class UsersController extends BaseController {
               (await Env.number("GLOBAL_PAGINATION_COUNT_TTL")) * 1000,
             )
             : undefined,
-          users: await UsersListQuery,
+          users: Users,
         });
       },
     });
@@ -853,6 +876,9 @@ export default class UsersController extends BaseController {
           .populate(
             "collaborates",
             CollaboratorModel.populateOne("account", AccountModel, {
+              // A blocked or expired collaborator still gets this answer. The
+              // coupon limit is our own bookkeeping, not the store's business.
+              project: { ...AccountPrivateFields, internalSystemCouponLimit: 0 },
               disabled: !allowPopulate(
                 /^collaborates\.account.*/,
                 Query.project,
@@ -920,7 +946,7 @@ export default class UsersController extends BaseController {
   public updateRole(route: IRoute) {
     // Define Params Schema
     const ParamsSchema = e.object({
-      id: e.optional(e.string()),
+      id: e.instanceOf(ObjectId, { instantiate: true }),
     });
 
     // Define Body Schema
@@ -945,7 +971,30 @@ export default class UsersController extends BaseController {
           { name: `${route.scope}.body` },
         );
 
-        await UserModel.updateOneOrFail(Params.id, { role: Body.role });
+        await assertGrantableRole(ctx.router.state, Body.role);
+
+        if (!ctx.router.state.guard.isSuperUser) {
+          const Target = await UserModel.findOne({ _id: Params.id })
+            .project({ role: 1 });
+
+          // On a user "root" is the platform's root, not "all of my account".
+          // `debugger` may do as much.
+          if (
+            !Target ||
+            [Body.role, Target.role].some((role) =>
+              ["root", "debugger"].includes(role)
+            )
+          ) throw e.error("You cannot change this user's role!");
+
+          // Whoever may give "user" must not take a higher role away.
+          if (!/^(user|unverified)(-|$)/.test(Target.role)) {
+            await assertGrantableRole(ctx.router.state, Target.role);
+          }
+        }
+
+        await UserModel.updateOneOrFail({ _id: Params.id }, {
+          role: Body.role,
+        });
 
         return Response.true();
       },
@@ -963,7 +1012,6 @@ export default class UsersController extends BaseController {
           "image/png",
           "image/jpg",
           "image/jpeg",
-          "image/svg+xml",
           "image/webp",
         ],
         maxContentLength: 2e6,
@@ -1012,10 +1060,20 @@ export default class UsersController extends BaseController {
           name: `${route.scope}.params`,
         });
 
+        await assertMayBlock(ctx.router.state, new ObjectId(Params.id));
+
         // Update user's blocking status
         await UserModel.updateOneOrFail(Params.id, {
           isBlocked: Params.isBlocked,
+          ...(Params.isBlocked ? { fcmDeviceTokens: [] as string[] } : {}),
         });
+
+        // The session is read on every request, so this ends access at once.
+        if (Params.isBlocked) {
+          await OauthSessionModel.deleteMany({
+            createdBy: new ObjectId(Params.id),
+          });
+        }
 
         return Response.true();
       },

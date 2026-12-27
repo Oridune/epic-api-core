@@ -65,6 +65,7 @@ export const SignupPage = () => {
     ReactGA4.send({
       hitType: "pageview",
       page: Location.pathname,
+      location: window.location.origin + window.location.pathname,
       title: "Signup",
     });
   }, []);

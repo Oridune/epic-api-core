@@ -18,6 +18,7 @@ import {
   Versioned,
 } from "@Core/common/mod.ts";
 import { responseValidator } from "@Core/common/validators.ts";
+import { getClientIp } from "@Core/middlewares/rateLimiter.ts";
 import { type RouterContext, Status } from "oak";
 import e from "validator";
 import { verify as bcryptVerify } from "bcrypt";
@@ -38,6 +39,7 @@ import { Flags } from "@Core/common/flags.ts";
 import { GeoPointSchema } from "@Models/location.ts";
 import { OauthTotpModel, TotpStatus } from "@Models/oauthTOTP.ts";
 import Oauth2FAController, { OTPTokenType } from "./oauth2FA.ts";
+import UsersIdentificationController from "./usersIdentification.ts";
 // import { logoutQueue } from "@Jobs/activityEvents.ts";
 
 export enum OauthTokenType {
@@ -526,7 +528,10 @@ export default class OauthController extends BaseController {
       createdFor: new ObjectId(userId),
     })
       .sort({ isPrimary: -1 })
-      .populateOne("account", AccountModel);
+      // Sent before the second factor: only what the login page shows.
+      .populateOne("account", AccountModel, {
+        project: { name: 1, description: 1, logo: 1 },
+      });
 
     return await Promise.all(
       // Require account details (name, description etc.)
@@ -603,7 +608,6 @@ export default class OauthController extends BaseController {
           _id: 1,
           username: 1,
           password: 1,
-          failedLoginAttempts: 1,
           isBlocked: 1,
         });
 
@@ -612,14 +616,27 @@ export default class OauthController extends BaseController {
             return Response.status(false).message("You have been blocked!");
           }
 
-          // Authentication will always fail even if the password is correct, if multiple wrong attempts found!
+          // Too many tries block for 15 minutes, even with the right password.
+          // Per address, so a stranger cannot lock someone else out; the wider
+          // count per user is for guessing from many addresses.
+          const WindowMs = 15 * 60 * 1000;
+          const Window = Math.floor(Date.now() / WindowMs);
+          const Limit = parseInt(
+            await Env.get("OAUTH_FAILED_LOGIN_LIMIT", true) ?? "",
+          ) || 5;
+          const TriesKey = `loginTries:${User._id}:${
+            UsersIdentificationController.callerNetwork(getClientIp(ctx.router))
+          }:${Window}`;
+
           if (
-            (User.failedLoginAttempts >
-              parseInt(
-                await Env.get("OAUTH_FAILED_LOGIN_LIMIT", true) ?? "5",
-              )) ||
+            await Store.incr(TriesKey, { expiresInMs: WindowMs }) > Limit + 1 ||
+            await Store.incr(`loginTries:${User._id}:${Window}`, {
+                expiresInMs: WindowMs,
+              }) > Limit * 20 ||
             !(bcryptVerify(Credentials.password, User.password))
           ) break login;
+
+          await Store.del(TriesKey);
 
           // Update User
           await UserModel.updateOne(User._id, {
@@ -923,7 +940,9 @@ export default class OauthController extends BaseController {
   }
 
   @Post("/local/quick/login/", {
-    disabled: !Flags.allowQuickLogin && Env.is(EnvType.PRODUCTION),
+    // Hands out any role without a password: only on explicit request, never
+    // because a server's environment was not set.
+    disabled: !Flags.allowQuickLogin,
   })
   public quickLogin(route: IRoute) {
     // Define Body Schema

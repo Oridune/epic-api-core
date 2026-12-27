@@ -92,6 +92,7 @@ export const ScopesPage = () => {
     ReactGA4.send({
       hitType: "pageview",
       page: Location.pathname,
+      location: window.location.origin + window.location.pathname,
       title: "Scopes",
     });
   }, []);

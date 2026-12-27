@@ -12,6 +12,7 @@ import {
 } from "@Core/common/mod.ts";
 import { hash } from "ohash";
 import { responseValidator } from "@Core/common/validators.ts";
+import { getClientIp } from "@Core/middlewares/rateLimiter.ts";
 import e from "validator";
 import { type RouterContext, Status } from "oak";
 import { UserModel, UsernameValidator } from "@Models/user.ts";
@@ -45,10 +46,50 @@ export default class UsersIdentificationController extends BaseController {
   /** Minimum wait between two codes for the same user. */
   static ResendCooldownInMs = parseInt(Env.getSync("IDENTIFICATION_RESEND_COOLDOWN_IN_MS", true) ?? "") || 60 * 1000;
 
-  // ponytail: the hourly counter's TTL is refreshed on every send (both store
-  // backends do this), so it is a sliding hour rather than a fixed one. That
-  // is stricter than the spec, not weaker. Use a fixed window if users complain.
   static MaxSendsPerHour = parseInt(Env.getSync("IDENTIFICATION_MAX_SENDS_PER_HOUR", true) ?? "") || 5;
+
+  /** Math.random can be predicted from its earlier outputs: never for codes. */
+  static generateOTP() {
+    return 100000 + crypto.getRandomValues(new Uint32Array(1))[0] % 900000;
+  }
+
+  /**
+   * Every code costs us an SMS, so limit how often one can be asked for. The
+   * hour is part of the key: Store.incr renews the expiry on every hit, so a
+   * key without it would never start over.
+   */
+  static async limitSends(key: string, max: number) {
+    const Hour = 60 * 60 * 1000;
+    const Sends = await Store.incr(
+      `otpSends:${key}:${Math.floor(Date.now() / Hour)}`,
+      { expiresInMs: Hour },
+    );
+
+    if (Sends > max) {
+      throw Response.statusCode(Status.TooManyRequests).message(
+        "You have requested too many codes! Please try again later.",
+      );
+    }
+  }
+
+  /** One IPv6 customer owns a whole /64: count the network, not the address. */
+  static callerNetwork(ip: string) {
+    const Ip = ip.replace(/^::ffff:(?=\d+\.)/i, "");
+
+    if (!Ip.includes(":")) return Ip;
+
+    const [Head, Tail] = Ip.split("::").map((_) =>
+      _.split(":").filter(Boolean)
+    );
+
+    return (Tail
+      ? [
+        ...Head,
+        ...Array(Math.max(8 - Head.length - Tail.length, 0)).fill("0"),
+        ...Tail,
+      ]
+      : Head).slice(0, 4).join(":");
+  }
 
   /**
    * The server-side half of a challenge. The token alone is a stateless JWT:
@@ -73,10 +114,10 @@ export default class UsersIdentificationController extends BaseController {
     purpose: IdentificationPurpose | (string & {}),
     method?: IdentificationMethod | null,
     payload?: Record<string, any>,
-    /** The email the code goes to. Kept on our side: the token is readable. */
-    contact?: string,
+    /** Where the code goes. Kept here: anyone can read what is in a token. */
+    target?: string,
   ) {
-    const OTP = Math.floor(100000 + Math.random() * 900000);
+    const OTP = UsersIdentificationController.generateOTP();
     const ExpiresInMs = UsersIdentificationController
       .ChallengeExpiryInSeconds * 1000;
 
@@ -96,7 +137,7 @@ export default class UsersIdentificationController extends BaseController {
 
     const Key = UsersIdentificationController.challengeKey(Token);
 
-    await Store.set(Key, contact ?? 1, { expiresInMs: ExpiresInMs });
+    await Store.set(Key, target ?? 1, { expiresInMs: ExpiresInMs });
 
     if (typeof payload?.userId === "string") {
       const CurrentKey = `otpCurrentChallenge:${
@@ -105,7 +146,7 @@ export default class UsersIdentificationController extends BaseController {
       const Previous = await Store.get<string>(CurrentKey);
 
       // Requesting a new code cancels the previous one.
-      if (Previous) await Store.del(Previous, `${Previous}:attempts`);
+      if (Previous) await Store.del(Previous);
 
       await Store.set(CurrentKey, Key, { expiresInMs: ExpiresInMs });
     }
@@ -120,45 +161,48 @@ export default class UsersIdentificationController extends BaseController {
     method?: IdentificationMethod | null,
   ) {
     const Key = UsersIdentificationController.challengeKey(token);
+    const Expired =
+      "This code has expired, has already been used, or was cancelled by a newer one! Please request a new code.";
+    const Expiry = {
+      expiresInMs: UsersIdentificationController.ChallengeExpiryInSeconds *
+        1000,
+    };
 
-    const Contact = await Store.get<string | number>(Key);
+    const Stored = await Store.get<string | number>(Key);
 
-    if (!Contact) {
-      throw new Error(
-        "This code has expired, has already been used, or was cancelled by a newer one! Please request a new code.",
-      );
+    if (!Stored) throw new Error(Expired);
+
+    // Counted before the check: guesses sent together must not all see a fresh
+    // challenge. The counter is left to expire, or a late guess starts at 1.
+    if (
+      await Store.incr(`${Key}:attempts`, Expiry) >
+        UsersIdentificationController.MaxWrongAttempts
+    ) {
+      await Store.del(Key);
+
+      throw new Error(Expired);
     }
 
     const Payload = await OauthController.verifyToken<
       T & {
         challengeId: string;
         method?: IdentificationMethod | null;
-        contact?: string;
       }
     >({
       type: (method ?? "direct") + "_identification_" + purpose,
       token,
       secret: code.toString(),
-    }).catch(async (error) => {
-      const Attempts = await Store.incr(`${Key}:attempts`, {
-        expiresInMs: UsersIdentificationController.ChallengeExpiryInSeconds *
-          1000,
-      });
-
-      // Too many wrong codes, this challenge is done.
-      if (Attempts >= UsersIdentificationController.MaxWrongAttempts) {
-        await Store.del(Key, `${Key}:attempts`);
-      }
-
-      throw error;
     });
 
-    // A code is single use.
-    await Store.del(Key, `${Key}:attempts`);
+    // A code is single use, also for two requests at once.
+    if (await Store.incr(`${Key}:used`, Expiry) > 1) throw new Error(Expired);
 
-    if (typeof Contact === "string") Payload.contact = Contact;
+    await Store.del(Key);
 
-    return Payload;
+    return {
+      ...Payload,
+      target: typeof Stored === "string" ? Stored : undefined,
+    };
   }
 
   static async request(
@@ -167,6 +211,7 @@ export default class UsersIdentificationController extends BaseController {
     userFilter: Parameters<(typeof UserModel)["findOne"]>[0],
     metadata?: Record<string, any>,
     language?: string,
+    ip?: string,
   ) {
     const IsEmail = method === IdentificationMethod.EMAIL;
 
@@ -215,15 +260,21 @@ export default class UsersIdentificationController extends BaseController {
       );
     }
 
-    const Sends = await Store.incr(`otpSends:${UserKey}`, {
-      expiresInMs: 60 * 60 * 1000,
-    });
+    const { MaxSendsPerHour } = UsersIdentificationController;
 
-    if (Sends > UsersIdentificationController.MaxSendsPerHour) {
-      throw Response.statusCode(Status.TooManyRequests).message(
-        "You have requested too many codes! Please try again later.",
+    // First the caller, then the user: a stranger must not use up the codes
+    // that someone else may ask for.
+    if (ip) {
+      await UsersIdentificationController.limitSends(
+        `${UserKey}:${UsersIdentificationController.callerNetwork(ip)}`,
+        MaxSendsPerHour,
       );
     }
+
+    await UsersIdentificationController.limitSends(
+      UserKey,
+      MaxSendsPerHour * 2,
+    );
 
     await Store.set(CooldownKey, 1, {
       expiresInMs: UsersIdentificationController.ResendCooldownInMs,
@@ -233,7 +284,7 @@ export default class UsersIdentificationController extends BaseController {
       purpose,
       method,
       { userId: User._id.toString(), ...metadata },
-      IsEmail ? User.email : undefined,
+      User[method as "email" | "phone"],
     );
 
     if (!Env.is(EnvType.TEST)) {
@@ -341,10 +392,9 @@ export default class UsersIdentificationController extends BaseController {
             availableMethods: [
               {
                 type: IdentificationMethod.EMAIL,
-                maskedValue: User.email?.replace(
-                  /^(\w{3})[\w.-]+@([\w.]+\w)$/,
-                  "$1***@$2",
-                ),
+                // Must fit every address: replace() returns the text as it is
+                // when nothing matches.
+                maskedValue: User.email?.replace(/^(.{1,2}).*@/, "$1***@"),
                 verified: User.isEmailVerified,
               },
               {
@@ -399,6 +449,7 @@ export default class UsersIdentificationController extends BaseController {
           { username: Params.username },
           {},
           ctx.router.lang,
+          getClientIp(ctx.router),
         );
 
         return Response.data({

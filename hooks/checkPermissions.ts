@@ -9,6 +9,7 @@ import { type RouterContext, Status } from "oak";
 import e from "validator";
 import { ObjectId } from "mongo";
 import { SecurityGuard } from "@Lib/securityGuard.ts";
+import { keyScopes } from "@Helpers/keyScopes.ts";
 
 import { OauthPolicyModel } from "@Models/oauthPolicy.ts";
 import { UserModel } from "@Models/user.ts";
@@ -181,6 +182,7 @@ export default {
             }
 
             let GlobalRole = User.role;
+            let OwnerRole: string | undefined;
 
             if (!GlobalRole) {
               throw Response.statusCode(Status.Unauthorized)
@@ -203,17 +205,24 @@ export default {
                 createdFor: Collaborator.createdBy,
               }).project({
                 role: 1,
+                isOwned: 1,
               })) ?? User;
 
               GlobalRole = ParentCollaborator.role;
 
-              if (GlobalRole === "root") {
+              const ByOwner = "isOwned" in ParentCollaborator &&
+                ParentCollaborator.isOwned;
+
+              if (GlobalRole === "root" || ByOwner) {
                 const ParentUser =
                   (await UserModel.findOne(Collaborator.createdBy).project({
                     role: 1,
                   })) ?? User;
 
-                GlobalRole = ParentUser.role;
+                // An owner can give no more than their own role, whatever role
+                // stands on their collaborator record.
+                if (GlobalRole === "root") GlobalRole = ParentUser.role;
+                else OwnerRole = ParentUser.role;
               }
             }
 
@@ -236,8 +245,16 @@ export default {
               },
               scopePipeline: {
                 all: [`role:${GlobalRole}`],
+                ...(OwnerRole ? { owner: [`role:${OwnerRole}`] } : {}),
                 available: [`role:${Collaborator.role}`],
-                requested: Scopes[AccountId.toString()] ?? ["*"],
+                requested: SessionInfo.secret
+                  ? keyScopes(
+                    Scopes,
+                    AccountId.toString(),
+                    Session.createdBy,
+                    new ObjectId(SessionInfo.claims.secretId).getTimestamp(),
+                  )
+                  : Scopes[AccountId.toString()] ?? ["*"],
                 permitted: SessionInfo.claims.scopes ?? ["*"],
               },
             };
@@ -246,7 +263,12 @@ export default {
         );
 
         ctx.router.state.auth = auth;
-        ctx.router.state.scopePipeline = scopePipeline;
+        // The cache entry is shared by every token of the session, but this
+        // limit belongs to the one token that made this request.
+        ctx.router.state.scopePipeline = {
+          ...scopePipeline,
+          permitted: SessionInfo.claims.scopes ?? ["*"],
+        };
 
         // Collaborator access expiry. Deliberately outside the cached callback
         // above: the exemption is per route while that cache is per session and
@@ -312,6 +334,10 @@ export default {
       .addStage(ctx.router.state.scopePipeline.available)
       .addStage(ctx.router.state.scopePipeline.requested)
       .addStage(ctx.router.state.scopePipeline.permitted);
+
+    if (ctx.router.state.scopePipeline.owner) {
+      Guard.addStage(ctx.router.state.scopePipeline.owner);
+    }
 
     (await Env.get("MAINTENANCE_ROLES", true))?.split(
       /\s*,\s*/,

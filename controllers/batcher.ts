@@ -11,7 +11,7 @@ import {
 } from "@Core/common/mod.ts";
 import { responseValidator } from "@Core/common/validators.ts";
 import { getClientIp } from "@Core/middlewares/rateLimiter.ts";
-import { type RouterContext } from "oak";
+import { type RouterContext, Status } from "oak";
 import e, { inferOutput } from "validator";
 
 const RequestInputSchema = e.object({
@@ -25,6 +25,9 @@ const RequestInputSchema = e.object({
 });
 
 export type TRequestInput = inferOutput<typeof RequestInputSchema>;
+
+// Requests in one batch, counted over all its groups.
+const MaxBatchRequests = 200;
 
 /**
  * Headers of a sub-request. It is handled in-process, so it has no connection
@@ -57,6 +60,9 @@ export const subRequestHeaders = (
   if (clientIp) Result.set("cf-connecting-ip", clientIp);
   else Result.delete("cf-connecting-ip");
 
+  // Lets the batcher refuse a batch inside a batch.
+  Result.set("x-sub-request", "1");
+
   return Result;
 };
 
@@ -73,11 +79,11 @@ export default class BatcherController extends BaseController {
               RequestInputSchema,
               e.string(),
             ]),
-          ).min(1),
+          ).min(1).max(MaxBatchRequests),
           RequestInputSchema,
           e.string(),
         ]),
-      ).min(1),
+      ).min(1).max(MaxBatchRequests),
     });
 
     return new Versioned()
@@ -88,11 +94,25 @@ export default class BatcherController extends BaseController {
             .toSample(),
         }),
         handler: async (ctx: IRequestContext<RouterContext<string>>) => {
+          if (ctx.router.request.headers.has("x-sub-request")) {
+            ctx.router.throw(
+              Status.BadRequest,
+              "A batch cannot contain another batch!",
+            );
+          }
+
           // Body Validation
           const Body = await BodySchema.validate(
             await ctx.router.request.body.json(),
             { name: `${route.scope}.body` },
           );
+
+          if (Body.requests.flat().length > MaxBatchRequests) {
+            ctx.router.throw(
+              Status.BadRequest,
+              "Too many requests in one batch!",
+            );
+          }
 
           const CurrentHeaders = Object.fromEntries(
             ctx.router.request.headers.entries(),

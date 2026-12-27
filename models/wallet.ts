@@ -29,3 +29,14 @@ WalletModel.pre("update", (details) => {
 });
 
 WalletModel.createIndex({ key: { account: 1 }, background: true });
+
+// One wallet per account, type and currency: the money in a second one cannot
+// be reached. Not registered with `createIndex`: it can't be built while
+// duplicates exist, so an application builds it once those are merged.
+export const WalletIndexes = [
+  {
+    name: "walletAccountTypeCurrency",
+    key: { account: 1, type: 1, currency: 1 },
+    unique: true,
+  },
+] as const;

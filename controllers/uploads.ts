@@ -31,6 +31,12 @@ export type SignUploadOptions = {
   expiresInMs?: number;
 };
 
+// For routes without their own list: any signed-in user may upload there, and
+// the file is public. No web pages, SVG or programs.
+const DefaultContentTypes =
+  /^(image\/(?!svg)[-+.\w]+|video\/[-+.\w]+|audio\/[-+.\w]+|application\/pdf)$/i;
+const DefaultMaxContentLength = 200e6;
+
 // The folder a route uploads to.
 const resolveLocation = async (
   ctx: IRequestContext<RouterContext<string>>,
@@ -44,15 +50,22 @@ const resolveLocation = async (
     : "/public/";
 
   const Injection: Record<string, unknown> = {
-    ...ctx.router.state.auth,
     ...query,
+    ...ctx.router.state.auth,
+    // Last: `account` is an id in the path, but the whole account in auth.
     ...ctx.router.params,
   };
 
-  return Location.replace(
+  const Resolved = Location.replace(
     /{{\s*([^{}\s]*)\s*}}/g,
     (match, key) => Injection[key] !== undefined ? `${Injection[key]}` : match,
   );
+
+  if (Resolved.split(/[\\/]/).includes("..")) {
+    throw new Error("Invalid upload location!");
+  }
+
+  return Resolved;
 };
 
 @Controller("/uploads/", { group: "System", name: "uploads" })
@@ -70,10 +83,10 @@ export default class UploadsController extends BaseController {
           ? e.in(options.allowedContentTypes)
           : e
             .string()
-            .matches(options?.allowedContentTypes ?? /^\w+\/[-+.\w]+$/),
+            .matches(options?.allowedContentTypes ?? DefaultContentTypes),
         contentLength: e.number({ cast: true }).amount({
           min: options?.minContentLength,
-          max: options?.maxContentLength,
+          max: options?.maxContentLength ?? DefaultMaxContentLength,
         }),
       })
       .rest(e.any);
@@ -105,7 +118,8 @@ export default class UploadsController extends BaseController {
           contentType,
           contentLength,
           location: Location,
-          expiresInMs: options?.expiresInMs,
+          // While the address works, the file can still be replaced.
+          expiresInMs: options?.expiresInMs ?? 15 * 60_000,
         });
 
         return Response.data({
@@ -126,7 +140,10 @@ export default class UploadsController extends BaseController {
               },
               secret:
                 `${ctx.router.state.auth?.accountId}:${ctx.router.state.auth?.userId}`,
-              expiresInSeconds: UploadRequest.expiresInSeconds + 30,
+              // Longer than the address: some forms send the permit only when
+              // they are submitted.
+              expiresInSeconds: Math.max(UploadRequest.expiresInSeconds, 3600) +
+                30,
             })
           ).token,
         });
@@ -173,6 +190,22 @@ export default class UploadsController extends BaseController {
             { allowUnexpectedProps: true },
           )
           .custom(async (ctx) => {
+            // The permit may come from another route: this route's own limits
+            // hold here too.
+            const { mimeType = "", sizeInBytes = 0 } = ctx.output.token;
+            const types = options?.allowedContentTypes;
+
+            if (
+              types &&
+              !(types instanceof Array
+                ? types.includes(mimeType)
+                : types.test(mimeType))
+            ) throw new Error("This file type is not allowed here!");
+
+            if (sizeInBytes > (options?.maxContentLength ?? Infinity)) {
+              throw new Error("This file is too large!");
+            }
+
             if (!(await Uploads.objectExists(ctx.output.token.url))) {
               throw new Error(`File is not uploaded yet!`);
             }

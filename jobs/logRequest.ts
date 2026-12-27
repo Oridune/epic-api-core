@@ -6,6 +6,18 @@ import { getMemoryUsageDetails } from "@Core/common/memoryUtils.ts";
 // Timeout for log requests to prevent hanging promises
 const LOG_REQUEST_TIMEOUT_MS = 5000;
 
+// Working credentials for whoever reads the log.
+const SECRET_HEADERS = [
+  "authorization",
+  "cookie",
+  "x-api-key",
+  "x-inbox-token",
+  "sec-websocket-protocol",
+  // The hosted pages carry a permit in their address.
+  "referer",
+];
+const SECRET_RESPONSES = /^api\/(oauth\/|batcher$)|token/i;
+
 export default (app: Application) => {
   const handle = prepareFetch({ app });
 
@@ -38,14 +50,21 @@ export default (app: Application) => {
         requestId: ctx.state._requestId,
         method,
         url: ctx.request.url.toString(),
-        headers: Object.fromEntries(ctx.request.headers.entries()),
+        headers: Object.fromEntries(
+          [...ctx.request.headers.entries()].filter(([name]) =>
+            !SECRET_HEADERS.includes(name.toLowerCase())
+          ),
+        ),
         body: ctx.state._body,
         auth: (() => {
           const { user: _, account: __, ...auth } = ctx.state.auth ?? {};
           return auth;
         })(),
         responseStatus: statusCode,
-        response: res.getBody(),
+        // These answer with tokens, and a batch can contain such an answer.
+        response: SECRET_RESPONSES.test(pathname)
+          ? undefined
+          : res.getBody(),
         errorStack: err instanceof Error ? err.stack : err,
         memoryUsageDetails: getMemoryUsageDetails({
           project: {
@@ -69,6 +88,11 @@ export default (app: Application) => {
           );
 
           const ApiKey = await Env.get("REQUEST_LOG_API_KEY", true);
+
+          // Without its own key the call below would carry the master key,
+          // which must not leave this server.
+          if (HostUrl && !ApiKey) return;
+
           const namespace = await Env.get("APP_NAME", true);
 
           // Create abort controller with timeout

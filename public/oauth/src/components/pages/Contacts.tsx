@@ -32,6 +32,7 @@ import { useGoogleReCaptcha } from "react-google-recaptcha-v3";
 
 import { ValidatorResolver } from "../utils/validatorResolver";
 import { EmailValidator, PhoneValidator } from "../utils/validators";
+import { safeReturnUrl } from "../utils/safeReturnUrl";
 
 import { useOauthApp } from "../context/OauthApp";
 
@@ -65,6 +66,7 @@ export const ContactsPage = () => {
     ReactGA4.send({
       hitType: "pageview",
       page: Location.pathname,
+      location: window.location.origin + window.location.pathname,
       title: "Verify/Update Contact",
     });
   }, []);
@@ -273,7 +275,10 @@ export const ContactsPage = () => {
     setLoading(false);
   };
 
-  const ReturnURL = Query.get("returnUrl");
+  const ReturnURL = safeReturnUrl(
+    Query.get("returnUrl"),
+    app?.consent.allowedCallbackURLs
+  );
 
   return (
     <>

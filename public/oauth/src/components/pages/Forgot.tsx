@@ -32,6 +32,7 @@ import { useTranslation } from "react-i18next";
 import { useGoogleReCaptcha } from "react-google-recaptcha-v3";
 
 import { ValidatorResolver } from "../utils/validatorResolver";
+import { safeReturnUrl } from "../utils/safeReturnUrl";
 import {
   PasswordFormatValidator,
   UsernameValidator,
@@ -68,6 +69,7 @@ export const ForgotPage = () => {
     ReactGA4.send({
       hitType: "pageview",
       page: Location.pathname,
+      location: window.location.origin + window.location.pathname,
       title: "Forgot/Update Password",
     });
   }, []);
@@ -246,7 +248,10 @@ export const ForgotPage = () => {
   };
 
   const QueryUsername = Query.get("username");
-  const QueryReturnURL = Query.get("returnUrl");
+  const QueryReturnURL = safeReturnUrl(
+    Query.get("returnUrl"),
+    app?.consent.allowedCallbackURLs
+  );
 
   React.useEffect(() => {
     // Links built from the login form carry the username exactly as typed, and

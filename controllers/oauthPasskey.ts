@@ -283,7 +283,6 @@ export default class OauthPasskeyController extends BaseController {
           username: 1,
           passkeys: 1,
           passkeyEnabled: 1,
-          failedLoginAttempts: 1,
           isBlocked: 1,
         });
 
@@ -295,9 +294,7 @@ export default class OauthPasskeyController extends BaseController {
           }
 
           if (
-            !User.passkeyEnabled || !(User.passkeys instanceof Array) ||
-            User.failedLoginAttempts >
-              parseInt(await Env.get("OAUTH_FAILED_LOGIN_LIMIT") ?? "5")
+            !User.passkeyEnabled || !(User.passkeys instanceof Array)
           ) break login;
 
           const Referer = new URL(

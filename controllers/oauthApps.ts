@@ -150,7 +150,8 @@ export default class OauthAppsController extends BaseController {
   public get() {
     // Define Params Schema
     const ParamsSchema = e.object({
-      appId: e.string(),
+      // Not any text: each one would get its own entry in the cache.
+      appId: e.instanceOf(ObjectId, { instantiate: true }),
     });
 
     return Versioned.add("1.0.0", {
