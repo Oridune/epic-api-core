@@ -18,6 +18,7 @@ import {
   PasswordValidator,
   UserModel,
 } from "@Models/user.ts";
+import { OauthSessionModel } from "@Models/oauthSession.ts";
 import { hash as bcryptHash } from "bcrypt";
 
 @Controller("/manage/users/", { group: "User", name: "manageUsers" })
@@ -64,7 +65,12 @@ export default class ManageUsersController extends BaseController {
           },
           failedLoginAttempts: 0,
           deletionAt: null,
+          fcmDeviceTokens: [] as string[],
         });
+
+        // As when a user resets it: whoever is logged in has to log in again,
+        // and the phones that were logged in get no more alerts.
+        await OauthSessionModel.deleteMany({ createdBy: Params.id });
 
         return Response.true();
       },

@@ -17,7 +17,7 @@ export class SecurityGuard {
   ) {
     if (options?.resolveDepth === 0) return Array.from(new Set(scopes));
 
-    const RoleRegExp = /^role:([A-Za-z_-]+)(\?.*)?/;
+    const RoleRegExp = /^role:([A-Za-z0-9_-]+)(\?.*)?$/;
     const ScopesCache: Record<string, Array<string>> = {};
 
     const Scopes: string[] = [];
@@ -29,7 +29,8 @@ export class SecurityGuard {
 
       const Role = Match[1];
       const Params = new URLSearchParams(Match[2]);
-      const Excludes = Params.get("ex")?.trim().split(/\s*,\s*/);
+      // Clients choose their own scopes: `\s*` takes quadratic time on spaces.
+      const Excludes = Params.get("ex")?.split(",").map((_) => _.trim());
 
       const _scopes = await SecurityGuard.resolveScopes(
         ScopesCache[Role] ??= await options?.resolveScopeRole?.(Role) ?? [],

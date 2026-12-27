@@ -16,6 +16,7 @@ import {
 import { Store } from "@Core/common/store.ts";
 import {
   normalizeFilters,
+  omitFilterFields,
   queryValidator,
   responseValidator,
 } from "@Core/common/validators.ts";
@@ -38,10 +39,19 @@ import { WalletModel } from "@Models/wallet.ts";
 import { CollaboratorModel } from "@Models/collaborator.ts";
 import UploadsController from "./uploads.ts";
 import { allowPopulate } from "@Helpers/utils.ts";
+import {
+  hideOtherBalance,
+  PreviousBalances,
+  searchedRows,
+  SearchLimit,
+} from "@Helpers/transactions.ts";
 import { Database } from "@Database";
 
 @Controller("/wallet/", { group: "Wallet", name: "wallet" })
 export default class WalletController extends BaseController {
+  /** Receivers a merchant may look up in an hour: each answer names a person. */
+  static MaxReceiverLookupsPerHour = 300;
+
   @Get("/metadata/", {
     group: "public",
   })
@@ -155,6 +165,24 @@ export default class WalletController extends BaseController {
           name: `${route.scope}.params`,
         });
 
+        if (
+          !ctx.router.state.guard.isPermitted("wallet", "signInternalTransfer")
+        ) {
+          const HourMs = 60 * 60 * 1000;
+          const Lookups = await Store.incr(
+            `walletReceiverLookups:${ctx.router.state.auth.userId}:${
+              Math.floor(Date.now() / HourMs)
+            }`,
+            { expiresInMs: HourMs },
+          );
+
+          if (Lookups > WalletController.MaxReceiverLookupsPerHour) {
+            throw Response.statusCode(Status.TooManyRequests).message(
+              "Too many requests. Please try again later!",
+            );
+          }
+        }
+
         const [receiverId, accountId] = Query.receiver.split(":");
 
         const ReceivingUser = await UserModel.findOne({
@@ -246,7 +274,7 @@ export default class WalletController extends BaseController {
             fee: feeStructure.total,
             feeStructure,
             description: Query.description,
-            metadata: Query.metadata,
+            metadata: Wallet.callerMetadata(Query.metadata),
           },
         };
 
@@ -359,7 +387,8 @@ export default class WalletController extends BaseController {
             currency: Payload.transactionDetails.currency,
             amount: Payload.transactionDetails.amount,
             description: Payload.transactionDetails.description,
-            methodOf3DSecurity: Body.method,
+            // From the signed token: what was really used, not what was claimed.
+            methodOf3DSecurity: Payload.method ?? undefined,
             tags: Body.tags,
             backgroundEvent: true,
             metadata: Payload.transactionDetails.metadata,
@@ -496,11 +525,19 @@ export default class WalletController extends BaseController {
       project: Record<string, number> | undefined,
       excludeKeys: string[],
     ): Record<string, number> => {
-      return project
-        ? Object.fromEntries(
-          Object.entries(project).filter(([key]) => !excludeKeys.includes(key)),
+      const allowed = Object.entries(project ?? {}).filter(([key]) =>
+        !excludeKeys.some((hidden) =>
+          key === hidden || key.startsWith(`${hidden}.`)
         )
-        : Object.fromEntries(excludeKeys.map((key) => [key, 0]));
+      );
+      // `_id: 0` may stand in a list of wanted fields; any other 0 may not.
+      const isInclusion = allowed.some(([, value]) => value !== 0) &&
+        allowed.every(([key, value]) => value !== 0 || key === "_id");
+
+      return Object.fromEntries([
+        ...allowed,
+        ...(isInclusion ? [] : excludeKeys.map((key) => [key, 0] as const)),
+      ]);
     };
 
     const QuerySchema = e.deepCast(
@@ -594,8 +631,12 @@ export default class WalletController extends BaseController {
         const TransactionListBaseConditions = {
           // The wallet and the range asked for win over a filter on the same field.
           ...Object.fromEntries(
-            Object.entries(normalizeFilters(Query.filters) ?? {})
-              .filter(([key]) => !(key in Scope)),
+            Object.entries(
+              omitFilterFields(
+                normalizeFilters(Query.filters),
+                PreviousBalances,
+              ),
+            ).filter(([key]) => !(key in Scope)),
           ),
           ...(!!Query.sent === !!Query.received
             ? { $or: [sent, received] }
@@ -604,9 +645,12 @@ export default class WalletController extends BaseController {
             : received),
         };
 
-        const TransactionListQuery = TransactionModel.search(Query.search)
+        const TransactionListQuery = TransactionModel.search(
+          Query.search,
+          Query.search ? SearchLimit : undefined,
+        )
           .filter(TransactionListBaseConditions)
-          .sort(Query.sort)
+          .sort(omitFilterFields(Query.sort, PreviousBalances))
           .skip(Query.offset)
           .limit(Query.limit)
           .populateOne("from", AccountModel, {
@@ -651,7 +695,9 @@ export default class WalletController extends BaseController {
               (await Env.number("GLOBAL_PAGINATION_COUNT_TTL")) * 1000,
             )
             : undefined,
-          results: await TransactionListQuery,
+          results: (await searchedRows(TransactionListQuery)).map((row) =>
+            hideOtherBalance(row, TargetAccountId)
+          ),
         });
       },
     });
@@ -736,6 +782,10 @@ export default class WalletController extends BaseController {
         await TransactionModel.updateOneOrFail({
           _id: Params.id,
           from: TargetAccount,
+          // Someone else's file stops here, before it is deleted below.
+          attachments: {
+            $elemMatch: { createdBy: TargetUser, url: Query.objectUrl },
+          },
         }, {
           $pull: {
             attachments: {

@@ -31,6 +31,7 @@ import { ConsentFooter } from "../misc/ConsentFooter";
 import Logo from "../../assets/logo.png";
 import { Encrypted } from "../icons/Encrypted";
 import { copyToClipboard } from "../utils/copyToClipboard";
+import { safeReturnUrl } from "../utils/safeReturnUrl";
 
 export const TotpPage = () => {
   const Location = useLocation();
@@ -42,6 +43,7 @@ export const TotpPage = () => {
     ReactGA4.send({
       hitType: "pageview",
       page: Location.pathname,
+      location: window.location.origin + window.location.pathname,
       title: "Setup a Authenticator",
     });
   }, []);
@@ -141,7 +143,10 @@ export const TotpPage = () => {
     setLoading(false);
   };
 
-  const ReturnURL = Query.get("returnUrl");
+  const ReturnURL = safeReturnUrl(
+    Query.get("returnUrl"),
+    app?.consent.allowedCallbackURLs
+  );
 
   return (
     <>

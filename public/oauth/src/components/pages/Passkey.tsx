@@ -15,6 +15,7 @@ import { Helmet } from "react-helmet";
 import { red, green } from "@mui/material/colors";
 import { motion } from "framer-motion";
 import axios, { AxiosError } from "../utils/axios";
+import { safeReturnUrl } from "../utils/safeReturnUrl";
 import { useTranslation } from "react-i18next";
 import { startRegistration } from "@simplewebauthn/browser";
 
@@ -38,6 +39,7 @@ export const PasskeyPage = () => {
     ReactGA4.send({
       hitType: "pageview",
       page: Location.pathname,
+      location: window.location.origin + window.location.pathname,
       title: "Setup a Passkey",
     });
   }, []);
@@ -103,7 +105,10 @@ export const PasskeyPage = () => {
     setLoading(false);
   };
 
-  const ReturnURL = Query.get("returnUrl");
+  const ReturnURL = safeReturnUrl(
+    Query.get("returnUrl"),
+    app?.consent.allowedCallbackURLs
+  );
 
   return (
     <>

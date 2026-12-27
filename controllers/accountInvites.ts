@@ -26,7 +26,7 @@ import { AccountInviteModel } from "@Models/accountInvite.ts";
 import { AccessDaysValidator } from "@Models/collaborator.ts";
 import { UserModel } from "@Models/user.ts";
 import { sendNotification } from "@Lib/notifications.ts";
-import { OauthPolicyModel } from "@Models/oauthPolicy.ts";
+import { assertGrantableRole } from "@Helpers/grantableRole.ts";
 
 export const InputAccountInviteSchema = e.object({
   recipient: e.string(),
@@ -71,10 +71,9 @@ export default class AccountInvitesController extends BaseController {
 
         if (
           Body.isCreatedFor &&
-          !ctx.router.state.guard.isPermitted(
-            "accountInvites",
-            "overrideCreatedFor",
-          )
+          // A scope of its own: every role holds the bare `accountInvites`,
+          // which would allow anything named under it.
+          !ctx.router.state.guard.isPermitted("accountOwnership", "override")
         ) {
           throw Response.statusCode(Status.Forbidden)
             .message("You are not allowed to create accounts for others!")
@@ -106,6 +105,23 @@ export default class AccountInvitesController extends BaseController {
         const Token = crypto.randomUUID();
 
         if (!Env.is(EnvType.TEST)) {
+          await assertGrantableRole(ctx.router.state, Body.role);
+
+          // Counted before the lookup: a guess costs as much as an invite.
+          const HourMs = 60 * 60 * 1000;
+          const Attempts = await Store.incr(
+            `accountInvites:${ctx.router.state.auth.accountId}:${
+              Math.floor(Date.now() / HourMs)
+            }`,
+            { expiresInMs: HourMs },
+          );
+
+          if (Attempts > 30) {
+            throw Response.statusCode(Status.TooManyRequests).message(
+              "Too many requests. Please try again later!",
+            );
+          }
+
           const invitedUser = await UserModel.findOne({
             $or: [
               { username: Body.recipient },
@@ -115,18 +131,6 @@ export default class AccountInvitesController extends BaseController {
           }).project({ _id: 1 });
 
           if (!invitedUser) throw new Error("Recipient not registered!");
-
-          const policy = await OauthPolicyModel.exists({
-            role: {
-              $in: [
-                ctx.router.state.auth.role,
-                ctx.router.state.auth.accountRole,
-              ],
-            },
-            subRoles: Body.role,
-          });
-
-          if (!policy) throw new Error("Invalid sub-role!");
 
           const metadata = {
             sender: [
@@ -140,8 +144,12 @@ export default class AccountInvitesController extends BaseController {
             token: Token,
             actions: [{
               type: "redirect",
-              endpoint: Query.customPath
-                ? Query.customPath.replace(/{{\s*token\s*}}/, Token)
+              // Only a plain path inside the app that ends in the token;
+              // anything else is ignored.
+              endpoint: /^\/(?!\/)[\w/-]*\{\{\s*token\s*\}\}\/?$/.test(
+                  Query.customPath ?? "",
+                )
+                ? Query.customPath!.replace(/{{\s*token\s*}}/, Token)
                 : `/invite/${Token}`,
             }],
           };

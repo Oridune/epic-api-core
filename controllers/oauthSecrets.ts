@@ -27,6 +27,7 @@ import OauthController, {
   OauthTokenVerifyOptions,
   TokenSchema,
 } from "@Controllers/oauth.ts";
+import { isUnlimited } from "@Helpers/keyScopes.ts";
 import { normalizeIp, OauthSecretModel } from "@Models/oauthSecret.ts";
 
 @Controller("/oauth/secrets/", { group: "Oauth", name: "oauthSecrets" })
@@ -57,6 +58,15 @@ export default class OauthSecretsController extends BaseController {
     const Ip = normalizeIp(ip);
 
     return !!Ip && allowList.includes(Ip);
+  }
+
+  /** A limited key, login or link must not create a stronger key. */
+  static assertUnlimited(
+    { requested, permitted }: { requested: string[]; permitted: string[] },
+  ) {
+    if (!isUnlimited(requested) || !isUnlimited(permitted)) {
+      throw e.error("A limited key cannot create other keys!");
+    }
   }
 
   static async createSecret(opts: {
@@ -167,6 +177,8 @@ export default class OauthSecretsController extends BaseController {
           { name: `${route.scope}.body` },
         );
 
+        OauthSecretsController.assertUnlimited(ctx.router.state.scopePipeline);
+
         return Response.data(
           await OauthSecretsController.createSecret({
             oauthAppId: ctx.router.state.auth.user.oauthApp,
@@ -217,6 +229,16 @@ export default class OauthSecretsController extends BaseController {
           await ctx.router.request.body.json(),
           { name: `${route.scope}.body` },
         );
+
+        // The new key could have more permissions, a later expiry or no IP list.
+        if (ctx.router.state.auth.secretId) {
+          ctx.router.throw(
+            Status.Forbidden,
+            "An API key cannot create API keys. Please use the app.",
+          );
+        }
+
+        OauthSecretsController.assertUnlimited(ctx.router.state.scopePipeline);
 
         return Response.data(
           await OauthSecretsController.createSecret({

@@ -41,6 +41,8 @@ export interface Authorization {
 
 export interface ScopePipeline {
   all: string[];
+  /** The inviting owner's own role, when their collaborator role says something else. */
+  owner?: string[];
   available: string[];
   requested: string[];
   permitted: string[];

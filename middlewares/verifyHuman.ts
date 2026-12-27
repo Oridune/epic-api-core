@@ -1,5 +1,6 @@
 import e from "validator";
 import { type RouterContext } from "oak";
+import { ObjectId } from "mongo";
 import { Flags } from "@Core/common/flags.ts";
 import { OauthAppModel, SupportedIntegrationId } from "@Models/oauthApp.ts";
 
@@ -108,13 +109,33 @@ export default (options?: {
       return await next();
     }
 
-    const App = await OauthAppModel.findOne(OauthAppId, {
-      cache: { key: `oauth-app-integrations:${OauthAppId}`, ttl: 60 * 10 }, // Cache for 10 minutes
-    }).project({ integrations: 1 });
+    const App = ObjectId.isValid(OauthAppId)
+      ? await OauthAppModel.findOne(OauthAppId, {
+        cache: { key: `oauth-app-integrations:${OauthAppId}`, ttl: 60 * 10 }, // Cache for 10 minutes
+      }).project({ integrations: 1 })
+      : null;
 
-    const ReCaptchaV3 = App?.integrations?.find((i) =>
+    // An unknown app has no captcha: going on would let the caller choose to
+    // skip the check.
+    if (!App) throw e.error("Invalid oauth app id!");
+
+    const ReCaptchaV3 = App.integrations?.find((i) =>
       i.enabled && i.id === SupportedIntegrationId.RECAPTCHA_V3
     );
+
+    // The built-in default app is public and has no captcha: naming it must not
+    // be a way around the captcha of the real apps.
+    if (
+      !ReCaptchaV3 &&
+      await OauthAppModel.exists({
+        integrations: {
+          $elemMatch: {
+            id: SupportedIntegrationId.RECAPTCHA_V3,
+            enabled: true,
+          },
+        },
+      }, { cache: { key: "oauth-app-any-captcha", ttl: 60 * 10 } })
+    ) throw e.error("This app cannot be used here!");
 
     if (ReCaptchaV3) {
       if (!ReCaptchaV3.secretKey) {

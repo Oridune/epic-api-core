@@ -14,6 +14,15 @@ const UserReferenceMinLength = parseInt(
 );
 const UserReferenceStart = Env.getSync("USER_REFERENCE_START", true) ?? "10000";
 
+/** Has the counter passed this number? A later one is still to be given out. */
+export const isPastUserReference = async (reference: string) =>
+  !reference.startsWith(DefaultUserReferencePrefix) ||
+  parseInt(reference.slice(DefaultUserReferencePrefix.length)) <=
+    parseInt(UserReferenceStart) +
+      Number(
+        await Store.get(`user-reference-${DefaultUserReferencePrefix}`) ?? 0,
+      );
+
 export const UserReferenceValidator = () =>
   e.string().matches({
     regex: new RegExp(

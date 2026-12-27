@@ -57,7 +57,7 @@ export const OauthConsentSchema = e.object({
   })),
   allowedCallbackURLs: e.array(
     e.string().custom((ctx) => new URL(ctx.output).toString()),
-    { cast: true, splitter: /\s*,\s*/ },
+    { cast: true, splitter: /\s{0,5},\s{0,5}/ },
   ).min(1),
   homepageURL: e.string().custom((ctx) => new URL(ctx.output).toString()),
   privacyPolicyURL: e.optional(

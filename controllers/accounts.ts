@@ -28,6 +28,7 @@ import UploadsController from "@Controllers/uploads.ts";
 import { AccountModel, InputAccountSchema } from "@Models/account.ts";
 import { CollaboratorModel } from "@Models/collaborator.ts";
 import { UserModel } from "@Models/user.ts";
+import { assertMayBlock } from "@Helpers/grantableRole.ts";
 import { PermanentlyDeleteAccount } from "@Jobs/deleteUsers.ts";
 import { OauthSessionModel } from "@Models/oauthSession.ts";
 import { OauthSecretModel } from "@Models/oauthSecret.ts";
@@ -42,6 +43,8 @@ export default class AccountsController extends BaseController {
     const BodySchema = InputAccountSchema;
 
     return new Versioned().add("1.0.0", {
+      // One at a time per user, or parallel requests all pass the limit.
+      idempotencyKey: (ctx) => ctx.router.state.auth?.userId,
       shape: () => ({
         body: BodySchema.toSample(),
         return: responseValidator(e.object({
@@ -239,15 +242,21 @@ export default class AccountsController extends BaseController {
           })
           .sort(Query.sort)
           .skip(Query.offset)
-          .limit(Query.limit);
+          .limit(Query.limit)
+          // The finance team's notes on the account. Its bank details stay: this
+          // is where the owner reads them.
+          .project({ financeClass: 0, financeClassLog: 0 });
 
         if (Query.project) AccountListQuery.project(Query.project);
 
         return Response.data({
           totalCount: Query.includeTotalCount
             ? await Store.cache(
-              ["totalCount", "Account"],
-              () => AccountModel.countDocuments(),
+              ["totalCount", "Account", TargetUser.toString()],
+              () =>
+                AccountModel.countDocuments({
+                  $or: [{ createdBy: TargetUser }, { createdFor: TargetUser }],
+                }),
               (await Env.number("GLOBAL_PAGINATION_COUNT_TTL")) * 1000,
             )
             : undefined,
@@ -313,7 +322,6 @@ export default class AccountsController extends BaseController {
           "image/png",
           "image/jpg",
           "image/jpeg",
-          "image/svg+xml",
           "image/webp",
         ],
         maxContentLength: 2e6,
@@ -353,6 +361,41 @@ export default class AccountsController extends BaseController {
         const Params = await ParamsSchema.validate(ctx.router.params, {
           name: `${route.scope}.params`,
         });
+
+        if (!ctx.router.state.guard.isSuperUser) {
+          const Target = await AccountModel.findOne({
+            _id: new ObjectId(Params.id),
+          });
+
+          if (!Target) throw e.error("Account not found!");
+
+          // Fields of the host's account model, see its CompanyAccountFilter.
+          const Company = Target as {
+            localBranch?: unknown;
+            warehouse?: unknown;
+            atmId?: string;
+            isBroker?: boolean;
+            isHoldingAccount?: boolean;
+            virtualShippingAddresses?: unknown[];
+            ticketDepartments?: unknown[];
+            financeClass?: string;
+          };
+
+          if (
+            Company.localBranch || Company.warehouse || Company.atmId ||
+            Company.isBroker || Company.isHoldingAccount ||
+            Company.virtualShippingAddresses?.length ||
+            Company.ticketDepartments?.length ||
+            (Company.financeClass && Company.financeClass !== "customer")
+          ) {
+            throw e.error(
+              "Company accounts can only be blocked by an administrator!",
+            );
+          }
+
+          // The company's money accounts carry no mark: they belong to root.
+          await assertMayBlock(ctx.router.state, Target.createdFor);
+        }
 
         // Update account's blocking status
         await AccountModel.updateOneOrFail(Params.id, {

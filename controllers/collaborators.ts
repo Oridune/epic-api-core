@@ -32,6 +32,7 @@ import { UserModel } from "@Models/user.ts";
 import { OauthSessionModel } from "@Models/oauthSession.ts";
 import { OauthSecretModel } from "@Models/oauthSecret.ts";
 import { allowPopulate } from "@Helpers/utils.ts";
+import { assertGrantableRole } from "@Helpers/grantableRole.ts";
 import { AccountModel } from "@Models/account.ts";
 
 @Controller("/collaborators/", { group: "Account", name: "collaborators" })
@@ -195,6 +196,8 @@ export default class CollaboratorsController extends BaseController {
           await ctx.router.request.body.json(),
           { name: `${route.scope}.body` },
         );
+
+        await assertGrantableRole(ctx.router.state, Body.role);
 
         const CollaboratorId = new ObjectId(Params.id);
         const AccountId = new ObjectId(ctx.router.state.auth.accountId);
@@ -541,6 +544,7 @@ export default class CollaboratorsController extends BaseController {
           if (!collaborator) throw new Error("Collaborator id is not correct!");
 
           if (
+            !ctx.router.state.auth!.isAccountOwned &&
             !collaborator.createdBy.equals(UserId) &&
             !collaborator.createdFor.equals(UserId)
           ) {
@@ -563,7 +567,7 @@ export default class CollaboratorsController extends BaseController {
           }
 
           await UserModel.updateOne(
-            ctx.router.state.auth!.userId,
+            collaborator.createdFor,
             {
               $pull: {
                 collaborates: collaborator._id,

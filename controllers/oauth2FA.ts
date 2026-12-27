@@ -8,6 +8,7 @@ import {
   type IRoute,
   Post,
   Response,
+  Store,
   Versioned,
 } from "@Core/common/mod.ts";
 import { responseValidator } from "@Core/common/validators.ts";
@@ -230,9 +231,24 @@ export default class Oauth2FAController extends BaseController {
 
         const totp = new TOTP(totpData.payload);
 
+        // Three codes are valid at any time, so without a limit one can be
+        // guessed. Counted before the check: parallel tries count too.
+        const WindowMs = 15 * 60 * 1000;
+        const TriesKey = `totpTries:${createdBy}:${
+          Math.floor(Date.now() / WindowMs)
+        }`;
+
+        if (await Store.incr(TriesKey, { expiresInMs: WindowMs }) > 5) {
+          throw Response.statusCode(Status.TooManyRequests).message(
+            "Too many wrong codes! Please try again in 15 minutes.",
+          );
+        }
+
         const delta = totp.validate({ token: Body.code, window: 1 });
 
         if (delta === null) throw e.error("Invalid OTP code provided!");
+
+        await Store.del(TriesKey);
 
         return Response.data(
           await Oauth2FAController.sign(OTPTokenType.VERIFIED, {

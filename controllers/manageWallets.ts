@@ -22,6 +22,7 @@ import { WalletModel } from "@Models/wallet.ts";
 import { TransactionModel } from "@Models/transaction.ts";
 import { UserModel } from "@Models/user.ts";
 import { AccountModel } from "@Models/account.ts";
+import { searchedRows, SearchLimit } from "@Helpers/transactions.ts";
 import {
   normalizeFilters,
   queryValidator,
@@ -230,7 +231,10 @@ export default class ManageWalletsController extends BaseController {
             : {}),
         };
 
-        const TransactionListQuery = TransactionModel.search(Query.search)
+        const TransactionListQuery = TransactionModel.search(
+          Query.search,
+          Query.search ? SearchLimit : undefined,
+        )
           .filter(TransactionListBaseConditions)
           .sort(Query.sort)
           .skip(Query.offset)
@@ -251,7 +255,7 @@ export default class ManageWalletsController extends BaseController {
               (await Env.number("GLOBAL_PAGINATION_COUNT_TTL")) * 1000,
             )
             : undefined,
-          results: await TransactionListQuery,
+          results: await searchedRows(TransactionListQuery),
         });
       },
     });
@@ -354,7 +358,7 @@ export default class ManageWalletsController extends BaseController {
           currency: Params.currency,
           amount: Body.amount,
           description: Body.description,
-          metadata: Body.metadata,
+          metadata: Wallet.callerMetadata(Body.metadata),
           allowOverdraft: true,
         });
 

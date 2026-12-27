@@ -200,7 +200,8 @@ Deno.test({
             },
           );
 
-          expect(Results.data.reference).toBe(CustomReference);
+          // Not given out yet, so a visitor cannot claim it.
+          expect(Results.data.reference).not.toBe(CustomReference);
         }),
       );
     });

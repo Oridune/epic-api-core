@@ -110,6 +110,48 @@ const mutedUsers = async (
   }
 };
 
+/**
+ * The app draws the in-app body as HTML, and comments and reasons go into it:
+ * only the plain tags our own texts use stay tags.
+ */
+export const plainInApp = (notification: TNotification): TNotification =>
+  notification.inApp?.body
+    ? {
+      ...notification,
+      inApp: {
+        ...notification.inApp,
+        body: notification.inApp.body.replace(
+          /<(?!\/?(?:p|b|br)\s*\/?>)/gi,
+          "&lt;",
+        ),
+      },
+    }
+    : notification;
+
+/**
+ * A shipment's `metadata` is free text from the store, and the app takes a
+ * nested `metadata` for ours: it reads the path to open from it.
+ */
+export const withoutStoreMetadata = (
+  notification: TNotification,
+): TNotification => {
+  const strip = <T extends { metadata?: Record<string, unknown> }>(
+    content?: T,
+  ): T | undefined => {
+    if (!content?.metadata || !("metadata" in content.metadata)) return content;
+
+    const { metadata: _store, ...metadata } = content.metadata;
+
+    return { ...content, metadata };
+  };
+
+  return {
+    ...notification,
+    push: strip(notification.push),
+    inApp: strip(notification.inApp),
+  };
+};
+
 export const sendNotification = async (
   notification: TNotification,
 ): Promise<void> => {
@@ -142,7 +184,10 @@ export const sendNotification = async (
     // Each backend sends everything it can and returns the errors of what
     // failed; it rejects only when nothing could be sent at all.
     errors = (await Promise.all(
-      withoutMutedPush(notification, users, muted).map(send),
+      withoutMutedPush(notification, users, muted)
+        .map(plainInApp)
+        .map(withoutStoreMetadata)
+        .map(send),
     )).flat();
   } catch (error) {
     errors = [error];

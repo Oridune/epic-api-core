@@ -190,11 +190,14 @@ Deno.test({
       collaborates: [new ObjectId()],
     });
 
-    const request = () =>
+    const request = (ip = "1.2.3.4") =>
       UsersIdentificationController.request(
         RECOVERY,
         IdentificationMethod.PHONE,
         { username: Username },
+        undefined,
+        undefined,
+        ip,
       );
 
     const user = await UserModel.findOne({ username: Username }).project({
@@ -214,7 +217,7 @@ Deno.test({
       expect(Refusal?.getStatusCode?.()).toBe(429);
     });
 
-    await t.step("and no more than 5 in an hour", async () => {
+    await t.step("and no more than 5 in an hour per caller", async () => {
       // One was already sent above, so four more reach the cap.
       for (let i = 0; i < 4; i++) {
         await skipCooldown();
@@ -233,9 +236,8 @@ Deno.test({
       async () => {
         await UserModel.updateOne(user!._id, { email: "own@x.ly" });
         await skipCooldown();
-        await Store.del(`otpSends:${RECOVERY}:${user!._id}`);
 
-        const Sms = await request();
+        const Sms = await request("5.6.7.8");
 
         await UsersIdentificationController.request(
           RECOVERY,
@@ -275,11 +277,11 @@ Deno.test({
           );
           await UserModel.updateOne(userId, { email: current });
 
-          const { contact } = await UsersIdentificationController.verify<
+          const { target } = await UsersIdentificationController.verify<
             { userId: string }
           >(token, otp, VERIFICATION, EMAIL);
           const Refusal = await rejection(
-            UsersController.verify(EMAIL, userId, contact),
+            UsersController.verify(EMAIL, userId, target),
           );
           const { isEmailVerified } = (await UserModel.findOne(userId))!;
 
