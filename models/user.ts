@@ -77,19 +77,40 @@ export enum Gender {
   OTHER = "other",
 }
 
-/** The kinds of phone alert a user can turn off. */
-export const PushCategories = [
-  "shipments",
-  "comments",
-  "orders",
-  "support",
-  "community",
-] as const;
+/** The phone alerts a user can turn off: each kind, and the events under it. */
+export const PushEvents = {
+  shipments: [
+    "accepted",
+    "delivered",
+    "delayed",
+    "cancelled",
+    "returned",
+    "import",
+  ],
+  comments: ["comment", "photo"],
+  orders: ["new", "confirmed", "completed", "cancelled"],
+  support: ["replies", "updates"],
+  community: ["posts", "news"],
+} as const;
 
-export type TPushCategory = (typeof PushCategories)[number];
+type TPushEvents = typeof PushEvents;
 
-/** What is off, not what is on: a kind added later starts on for everyone. */
-export const MutedPushSchema = e.array(e.in([...PushCategories])).max(50);
+/** What an alert is sent as: always one event, `shipments.delayed`. */
+export type TPushCategory = {
+  [K in keyof TPushEvents]: `${K}.${TPushEvents[K][number]}`;
+}[keyof TPushEvents];
+
+/**
+ * What is off, not what is on: anything added later starts on for everyone. A
+ * whole kind (`shipments`, all that older apps know) or one event of it.
+ */
+export const MutedPushSchema = e.array(
+  e.in(
+    Object.entries(PushEvents).flatMap((
+      [kind, events],
+    ) => [kind, ...events.map((event) => `${kind}.${event}`)]),
+  ),
+).max(50);
 
 export const UpdateUserSchema = e.object({
   fname: PersonNameValidator(),

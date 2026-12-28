@@ -34,6 +34,7 @@ import {
   MutedPushSchema,
   PasswordValidator,
   PhoneValidator,
+  PushEvents,
   TUserInput,
   UpdateUserSchema,
   UserModel,
@@ -893,7 +894,11 @@ export default class UsersController extends BaseController {
 
         // Always a list here: the app shows its switches only when it is there,
         // so a build that reaches an older server shows none.
-        if (User && !Query.project) User.mutedPush ??= [];
+        // `pushEvents` likewise: which single events this server can turn off.
+        if (User && !Query.project) {
+          User.mutedPush ??= [];
+          Object.assign(User, { pushEvents: PushEvents });
+        }
 
         return Response.data({ user: User });
       },
