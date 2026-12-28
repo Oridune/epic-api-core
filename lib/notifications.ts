@@ -36,10 +36,10 @@ export type TNotification = {
     metadata?: Record<string, unknown>;
   };
   /**
-   * Lets a user turn this kind of phone alert off (User.mutedPush). Only the
-   * push is dropped, never the in-app item, SMS or email; a push with no in-app
-   * item becomes one, so nothing is lost. Left out: always sent. Leave it out
-   * for codes, invites, money and staff work.
+   * Lets a user turn this phone alert off (User.mutedPush), alone or with its
+   * whole kind. Only the push is dropped, never the in-app item, SMS or email;
+   * a push with no in-app item becomes one, so nothing is lost. Left out:
+   * always sent. Leave it out for codes, invites, money and staff work.
    */
   category?: TPushCategory;
   /** The in-app item is sent on its own, or not wanted: a muted push just ends. */
@@ -88,7 +88,10 @@ export const withoutMutedPush = (
   ];
 };
 
-/** Who turned this kind off. A failed lookup mutes nobody: better one alert too many. */
+/**
+ * Who turned this event, or its whole kind, off. A failed lookup mutes nobody:
+ * better one alert too many.
+ */
 const mutedUsers = async (
   users: string[],
   category: TPushCategory,
@@ -96,7 +99,7 @@ const mutedUsers = async (
   try {
     const found = await UserModel.find({
       _id: { $in: users.map((id) => new ObjectId(id)) },
-      mutedPush: category,
+      mutedPush: { $in: [category, category.split(".")[0]] },
     } as never).project({ _id: 1 });
 
     return found.map((user) => String(user._id));
